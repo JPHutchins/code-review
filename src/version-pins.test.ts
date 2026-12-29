@@ -115,8 +115,8 @@ describe("copy-paste version pins (#207)", () => {
 // site runs this one upstream commit: a fork, a moving tag, a site left behind, or a coordinated move to
 // another commit fails here until this constant moves with it, in the same reviewed change.
 const HARDEN_RUNNER = {
-  digest: "dc2769abcc0fcfbadfc1df54081c1608579ef6b2",
-  release: "v2.22.2",
+  digest: "2729a7c62761011636927c1fdd6ae297c79cf96c",
+  release: "v2.24.1",
 } as const;
 
 type Step = {

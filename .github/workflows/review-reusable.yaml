@@ -294,7 +294,7 @@ jobs:
       # a write-token job must never run unenforced). Fixed host set: npm registry + the GitHub API;
       # harden-runner admits the endpoints the runner itself needs on its own.
       - name: Lock network egress
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -1575,7 +1575,7 @@ jobs:
       # runner itself needs on its own), and this job holds the write token. It must never run
       # unenforced, so it ignores inputs.egress_policy.
       - name: Lock network egress
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -1857,7 +1857,7 @@ jobs:
       # a write-token job must never run unenforced). Fixed host set: npm registry + the GitHub API;
       # harden-runner admits the endpoints the runner itself needs on its own.
       - name: Lock network egress
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >

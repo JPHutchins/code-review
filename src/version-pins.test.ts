@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -126,6 +127,39 @@ const HARDEN_RUNNER = {
 } as const;
 const PINNED_USE = `uses: step-security/harden-runner@${HARDEN_RUNNER.digest} # ${HARDEN_RUNNER.release}`;
 
+const runsAfterAFailureOf = (gates: readonly string[], step: Step): boolean =>
+  typeof step.if === "string" &&
+  STATUS_FUNCTION_RE.test(expressionOf(step.if)) &&
+  !requiredTerms(step.if).some((term) => gates.includes(term));
+
+// A value as GitHub evaluates it, in any spelling: `${{ always() }}`, `${{always()}}` and
+// `always()` alike.
+const expressionOf = (value: unknown): string =>
+  (typeof value === "string" ? value : JSON.stringify(value))
+    .trim()
+    .replace(/^\$\{\{([\s\S]*)\}\}$/, "$1")
+    .replace(/\s+/g, "");
+
+const STATUS_FUNCTION_RE = /\b(?:always|cancelled|failure|success)\(\)/i;
+
+const isReadAsText = (condition: string): boolean =>
+  condition.includes("${{") &&
+  !/^\$\{\{(?:(?!\$\{\{|\}\})[\s\S])*\}\}$/.test(withoutOperatorsInLiterals(condition));
+
+const withoutOperatorsInLiterals = (condition: string): string =>
+  condition.replace(/'(?:[^']|'')*'/g, (literal) => literal.replace(/[()[\]{}&|\s]/g, "_"));
+
+const withoutGroups = (expression: string): string =>
+  ((outer: string): string => (outer === expression ? outer : withoutGroups(outer)))(
+    expression.replace(/[([][^()[\]]*[)\]]/g, "_"),
+  );
+
+const requiredTerms = (condition: string): readonly string[] =>
+  ((masked: string): readonly string[] =>
+    isReadAsText(condition) || withoutGroups(masked).includes("||")
+      ? []
+      : withoutGroups(expressionOf(masked)).split("&&"))(withoutOperatorsInLiterals(condition));
+
 describe("harden-runner pins", () => {
   const unpinnedUses = (text: string): readonly string[] =>
     text
@@ -181,14 +215,6 @@ describe("harden-runner pins", () => {
   const reviewWorkflows = (): readonly string[] =>
     allWorkflows().filter((path) => /\/review[\w-]*\.ya?ml$/.test(path));
 
-  // A value as GitHub evaluates it, in any spelling: `${{ always() }}`, `${{always()}}` and
-  // `always()` alike.
-  const expressionOf = (value: unknown): string =>
-    (typeof value === "string" ? value : JSON.stringify(value))
-      .trim()
-      .replace(/^\$\{\{([\s\S]*)\}\}$/, "$1")
-      .replace(/\s+/g, "");
-
   // A step is skippable when its condition can be false while every step before it passed, or when
   // its failure is tolerated. GitHub folds success() into a condition that names no status
   // function, so `true` and success() skip exactly where no condition would, and always() never.
@@ -220,30 +246,7 @@ describe("harden-runner pins", () => {
   });
 
   const CANARY_GATE = "steps.canary.outcome=='success'";
-  const STATUS_FUNCTION_RE = /\b(?:always|cancelled|failure|success)\(\)/i;
-
-  const isReadAsText = (condition: string): boolean =>
-    condition.includes("${{") &&
-    !/^\$\{\{(?:(?!\$\{\{|\}\})[\s\S])*\}\}$/.test(withoutOperatorsInLiterals(condition));
-
-  const withoutOperatorsInLiterals = (condition: string): string =>
-    condition.replace(/'(?:[^']|'')*'/g, (literal) => literal.replace(/[()[\]{}&|\s]/g, "_"));
-
-  const withoutGroups = (expression: string): string =>
-    ((outer: string): string => (outer === expression ? outer : withoutGroups(outer)))(
-      expression.replace(/[([][^()[\]]*[)\]]/g, "_"),
-    );
-
-  const requiredTerms = (condition: string): readonly string[] =>
-    ((masked: string): readonly string[] =>
-      isReadAsText(condition) || withoutGroups(masked).includes("||")
-        ? []
-        : withoutGroups(expressionOf(masked)).split("&&"))(withoutOperatorsInLiterals(condition));
-
-  const stillNeedsCanaryGate = (step: Step): boolean =>
-    typeof step.if === "string" &&
-    STATUS_FUNCTION_RE.test(expressionOf(step.if)) &&
-    !requiredTerms(step.if).includes(CANARY_GATE);
+  const stillNeedsCanaryGate = (step: Step): boolean => runsAfterAFailureOf([CANARY_GATE], step);
 
   it("accepts a status function in a condition only where the canary's success is required too", () => {
     const gate = "steps.canary.outcome == 'success'";
@@ -565,22 +568,46 @@ describe("the jailed review's runner", () => {
       (step) => step.id === "jail" || step.run?.includes("@anthropic-ai/sandbox-runtime") === true,
     );
 
-  it(`every job that sets up the jail runs on ${JAIL_RUNNER}`, () => {
-    const sites = allWorkflows().flatMap((path) =>
+  const sites = () =>
+    allWorkflows().flatMap((path) =>
       Object.entries(workflowOf(path).jobs).flatMap(([name, job]) =>
-        setsUpTheJail(job) ? [{ path, name, runsOn: job["runs-on"] }] : [],
+        setsUpTheJail(job) ? [{ path, name, runsOn: job["runs-on"], steps: job.steps }] : [],
       ),
     );
+
+  it(`every job that sets up the jail runs on ${JAIL_RUNNER}`, () => {
     // Exactly these sites: adding, renaming or losing a jail is a deliberate edit here, never a
     // detection outcome.
-    expect(sites.map((site) => `${site.path} → ${site.name}`)).toEqual([
+    expect(sites().map((site) => `${site.path} → ${site.name}`)).toEqual([
       ".github/workflows/review-reusable.yaml → review",
       "examples/workflows/review.yaml → review",
     ]);
     expect(
-      sites
+      sites()
         .filter((site) => site.runsOn !== JAIL_RUNNER)
         .map((site) => `${site.path} → ${site.name}: runs-on ${JSON.stringify(site.runsOn)}`),
     ).toEqual([]);
+  });
+
+  it("the jail's job first refuses every runner that does not say GitHub hosts it, and then runs no other step", () => {
+    const resultOf = ({ run = "" }: Step, RUNNER_ENVIRONMENT?: string): string => {
+      const { status, stdout } = spawnSync("bash", ["-e", "-c", run], {
+        env: { PATH: process.env["PATH"], RUNNER_ENVIRONMENT },
+        encoding: "utf-8",
+      });
+      return `${String(status)} ${stdout.slice(0, 9)}`;
+    };
+    for (const { path, steps } of sites()) {
+      const [refusal = {}, ...later] = steps;
+      expect(refusal, path).toEqual(sites()[0]?.steps[0]);
+      expect(Object.keys(refusal), path).toEqual(["name", "id", "run"]);
+      expect(resultOf(refusal, "github-hosted"), path).toBe("0 ");
+      for (const environment of ["self-hosted", "other", "", undefined])
+        expect(resultOf(refusal, environment), path).toBe("1 ::error::");
+      const hosted = `steps.${String(refusal.id)}.outcome=='success'`;
+      const gates = [hosted, "steps.triage.outputs.safe=='true'"];
+      const isUngated = (step: Step): boolean => runsAfterAFailureOf(gates, step);
+      expect(later.filter(isUngated), path).toEqual([]);
+    }
   });
 });

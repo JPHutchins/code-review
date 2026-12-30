@@ -959,7 +959,9 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
       expect(lines).toContain(
         'SUBAGENT_CONTEXT="${CI_STATUS_NOTE}${ROUTE_NOTE# }${LINKED_ISSUES_NOTE}${NIX_NOTE} ${DONE_RULE}"',
       );
-      expect(stepNamed(workflowPath, RELEASE).if).toBe("${{ always() }}");
+      expect(stepNamed(workflowPath, RELEASE).if).toBe(
+        "${{ always() && steps.hosted-runner.outcome == 'success' }}",
+      );
     });
   }
 });

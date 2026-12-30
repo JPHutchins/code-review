@@ -72,7 +72,7 @@ const checkRunId = (check: ExistingCheck): string | null =>
     ? (/^\d+$/.exec(check.externalId.slice(EXTERNAL_ID_PREFIX.length))?.[0] ?? null)
     : null;
 
-// The check THIS run's announce created.
+// The check THIS run created.
 const ownedCheck = (checks: readonly ExistingCheck[], runUrl: string): ExistingCheck | null => {
   const runId = runIdFromUrl(runUrl);
   if (runId === null) return null;
@@ -87,7 +87,7 @@ export const decideCheckAction = (
   const owned = ownedCheck(checks, runUrl);
   switch (intent) {
     case "in_progress":
-      // Per-run idempotent: each run opens exactly ONE check (announce retries no-op once its own
+      // Per-run idempotent: each run opens at most ONE check (announce retries no-op once its own
       // exists), so a same-SHA supersede never shares a check with the superseded run.
       return owned !== null
         ? { kind: "noop", reason: "this run's check is already in progress" }
@@ -116,8 +116,8 @@ export const decideCheckAction = (
 };
 
 // Settle ONLY this run's check (see ownedCheck): on a concurrency-cancelled review the superseding
-// run's announce has already opened a NEWER in-progress check on the same head, and settling that one
-// would falsely mark a live review cancelled.
+// run's announce may already have opened a NEWER in-progress check on the same head, and settling
+// that one would falsely mark a live review cancelled.
 export const decideCancelledAction = (
   checks: readonly ExistingCheck[],
   runUrl: string,
@@ -184,8 +184,8 @@ export interface CheckRunInput {
   readonly runUrl: string;
 }
 
-// A newer run of the review on the same head superseded this one: its announce opened a check with a
-// larger run id. A superseded run is informational, never a failure. Scoped to the commit, not the
+// A newer run of the review on the same head superseded this one: one of its jobs opened a check
+// with a larger run id. A superseded run is informational, never a failure. Scoped to the commit, not the
 // PR: a newer review of another PR at this exact head also counts — rare, and only informational.
 export const supersededOnHead = (checks: readonly ExistingCheck[], runUrl: string): boolean => {
   const runId = runIdFromUrl(runUrl);

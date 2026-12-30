@@ -308,6 +308,7 @@ jobs:
       # downgraded block to audit — step-security/harden-runner#675); this job holds the write
       # token and always blocks.
       - name: Egress canary — verify the lock engaged
+        id: canary
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
@@ -340,7 +341,7 @@ jobs:
       # list and (created here, in the announce group) surviving a superseding run's cancellation.
       # always() so a failed sticky post still records the check.
       - name: Open the check-run
-        if: ${{ always() }}
+        if: ${{ always() && steps.canary.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -1589,6 +1590,7 @@ jobs:
       # downgraded block to audit — step-security/harden-runner#675),
       # unconditional here because this job always blocks.
       - name: Egress canary — verify the lock engaged
+        id: canary
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
@@ -1781,7 +1783,7 @@ jobs:
       # job to settle `failure` — settling it neutral here would make that attribution a forward-only
       # no-op (a settled check cannot be re-settled).
       - name: Finalize the check-run
-        if: ${{ always() && steps.post.outcome == 'success' }}
+        if: ${{ always() && steps.canary.outcome == 'success' && steps.post.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -1922,7 +1924,7 @@ jobs:
             # before the job could report. A post that did land stays, since neither command
             # overwrites a completed review. A run a newer one superseded gets the informational
             # notice instead: report-incomplete sees the PR's head move or a newer run's check on this
-            # head, check-run the newer check — once that run's announce has opened it, so a finalize
+            # head, check-run the newer check — once that run has opened it, so a finalize
             # that wins that race still reports not-landed. A succeeded review with posted=false
             # settles neutral below.
             code-review report-incomplete \

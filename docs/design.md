@@ -238,9 +238,10 @@ this doc.
   Actions token sends with the check's own page, so that field cannot carry it — and the lookup lists
   the newest 100 checks of that name on the head (`filter=all`, one page; the default `latest` would
   hide every run's check but the newest), so a superseding run's live check on the same head is never
-  touched by another run's settlement. Each run owns its own check (announce always opens a fresh one,
-  idempotently per run), so ownership is unambiguous across all three writers. The wording is soft about
-  *why* it was cancelled — `result == 'cancelled'`
+  touched by another run's settlement. Each run owns its own check (announce opens a fresh one,
+  idempotently per run; where it did not, a neutral settlement creates it, and so does a failure one
+  unless a newer run superseded this one; a cancelled one creates none), so ownership is unambiguous
+  across all three writers. The wording is soft about *why* it was cancelled — `result == 'cancelled'`
   also fires for a manual cancel — and links the cancelled run itself, never a "latest" run it cannot
   name; a cancelled run with no sticky at all (cancelled before announcing) posts nothing, because
   nothing superseded it. The same guards as the failure notice keep it from clobbering the superseding

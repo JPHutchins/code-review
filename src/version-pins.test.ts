@@ -217,6 +217,70 @@ describe("harden-runner pins", () => {
     expect(conditional.filter((step) => !isSkippable(step))).toEqual([]);
   });
 
+  const CANARY_GATE = "steps.canary.outcome=='success'";
+  const STATUS_FUNCTION_RE = /\b(?:always|cancelled|failure|success)\(\)/i;
+
+  const isReadAsText = (condition: string): boolean =>
+    condition.includes("${{") &&
+    !/^\$\{\{(?:(?!\$\{\{|\}\})[\s\S])*\}\}$/.test(withoutOperatorsInLiterals(condition));
+
+  const withoutOperatorsInLiterals = (condition: string): string =>
+    condition.replace(/'(?:[^']|'')*'/g, (literal) => literal.replace(/[()[\]{}&|\s]/g, "_"));
+
+  const withoutGroups = (expression: string): string =>
+    ((outer: string): string => (outer === expression ? outer : withoutGroups(outer)))(
+      expression.replace(/[([][^()[\]]*[)\]]/g, "_"),
+    );
+
+  const requiredTerms = (condition: string): readonly string[] =>
+    ((masked: string): readonly string[] =>
+      isReadAsText(condition) || withoutGroups(masked).includes("||")
+        ? []
+        : withoutGroups(expressionOf(masked)).split("&&"))(withoutOperatorsInLiterals(condition));
+
+  const stillNeedsCanaryGate = (step: Step): boolean =>
+    typeof step.if === "string" &&
+    STATUS_FUNCTION_RE.test(expressionOf(step.if)) &&
+    !requiredTerms(step.if).includes(CANARY_GATE);
+
+  it("accepts a status function in a condition only where the canary's success is required too", () => {
+    const gate = "steps.canary.outcome == 'success'";
+    const gated: readonly Step[] = [
+      {},
+      { if: true },
+      { if: "${{ steps.parse.outputs.should_run == 'true' }}" },
+      { if: `\${{ always() && ${gate} }}` },
+      { if: `${gate} && !cancelled()` },
+      { if: `\${{ failure() && (inputs.a || inputs.b) && ${gate} }}` },
+      { if: `\${{ always() && inputs.a != '(||' && ${gate} }}` },
+      { if: `\${{ always() && ${gate} && fromJSON('{"a":{"b":1}}').a.b }}` },
+    ];
+    const ungated: readonly Step[] = [
+      { if: "${{ always() }}" },
+      { if: "Always ()" },
+      { if: "failure()" },
+      { if: "${{ !cancelled() }}" },
+      { if: "cancelled()" },
+      { if: "${{ success() || inputs.a }}" },
+      { if: "${{ always() && steps.post.outcome == 'success' }}" },
+      { if: "${{ always() && steps.canary.outcome != 'success' }}" },
+      { if: "${{ always() && steps.canary.outcome == 'success()' }}" },
+      { if: "${{ always() && steps.canary.outcome == 'suc cess' }}" },
+      { if: `\${{ always() && inputs.a[inputs.b && ${gate} && 0] }}` },
+      { if: `\${{ ${gate} && always() || failure() }}` },
+      { if: `\${{ always() && (${gate} || failure()) }}` },
+      { if: `\${{ always() && !(${gate}) }}` },
+      { if: `\${{ always() && !(inputs.a == ')' && ${gate} && inputs.b) }}` },
+      { if: `\${{ always() }} && ${gate}` },
+      { if: `'\${{ always() }}' != '' && ${gate}` },
+      { if: `\${{ always() }} && ${gate} }}` },
+      { if: `\${{ always() }} && ${gate} && \${{ inputs.a }}` },
+      { if: `\${{ always() && ${gate} }}\n` },
+    ];
+    expect(gated.filter(stillNeedsCanaryGate)).toEqual([]);
+    expect(ungated.filter((step) => !stillNeedsCanaryGate(step))).toEqual([]);
+  });
+
   const REVIEW_WORKFLOW_REF =
     /^(?:\.\/|JPHutchins\/code-review\/)\.github\/workflows\/review[\w-]*\.ya?ml(?:@\S+)?$/i;
   const isLock = (step: Step): boolean =>
@@ -305,7 +369,17 @@ describe("harden-runner pins", () => {
       return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${(EXPECTED_HOSTS[name] ?? ["(no entry)"]).join(" ")}`;
     if (canary === undefined) return "no canary after the lock";
     if (isSkippable(canary)) return "the canary can be skipped";
-    return canaryCommands(canary) === canonicalCanary ? null : "the canary differs from announce's";
+    if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
+    const unverified = steps
+      .slice(lock + 1)
+      .filter((step) => step !== canary && stillNeedsCanaryGate(step));
+    if (unverified.length > 0)
+      return `needs steps.canary.outcome == 'success' as a top-level && term inside the \${{ }} of its if: ${unverified.map((step) => step.name ?? step.uses ?? "(unnamed)").join(", ")}`;
+    return steps.some(
+      (step) => typeof step.if === "string" && requiredTerms(step.if).includes(CANARY_GATE),
+    ) && canary.id !== "canary"
+      ? "a step waits for steps.canary, which is not the canary"
+      : null;
   };
 
   it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary after the lock, and bounds its run time", () => {
@@ -364,6 +438,40 @@ describe("harden-runner pins", () => {
       "examples/workflows/review.yaml → finalize",
     ]);
     expect(jobs.filter((entry) => entry.problem !== null)).toEqual([]);
+  });
+
+  it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {
+    const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"] ?? {};
+    const steps = announce.steps ?? [];
+    const problemWith = (changed: readonly Step[]): string | null =>
+      lockProblem(
+        "announce",
+        { ...announce, steps: changed },
+        canaryCommands(steps.find(isCanary) ?? {}),
+      );
+    expect(problemWith(steps)).toBeNull();
+    expect(problemWith([...steps, { name: "Later", if: "failure()" }])).toContain("Later");
+    expect(
+      problemWith(steps.map((step) => (isCanary(step) ? { ...step, id: undefined } : step))),
+    ).toContain("steps.canary");
+  });
+
+  it("announce opens the check-run even when its sticky failed, in both copies", () => {
+    expect(
+      [".github/workflows/review-reusable.yaml", "examples/workflows/review.yaml"]
+        .map(
+          (path) =>
+            workflowOf(path).jobs["announce"]?.steps?.find((step) =>
+              step.run?.includes("code-review check-run in_progress"),
+            )?.if,
+        )
+        .map((condition) =>
+          typeof condition === "string" ? requiredTerms(condition).toSorted() : condition,
+        ),
+    ).toEqual([
+      [withoutGroups("always()"), CANARY_GATE],
+      [withoutGroups("always()"), CANARY_GATE],
+    ]);
   });
 });
 

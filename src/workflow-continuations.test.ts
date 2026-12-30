@@ -1055,19 +1055,11 @@ describe("route budget parity — the example's literals mirror the reusable inp
 
   // The empty-string coercion fallbacks a consumer actually receives when it wires an unset var —
   // `${{ inputs.X != '' && inputs.X || '<literal>' }}` — are budget sites of their own.
-  const envCoercionFallbacks = (workflowPath: string): Readonly<Record<string, string>> => {
-    const fallbacks: Record<string, string> = {};
-    for (const job of Object.values(workflowAt(WORKFLOWS, workflowPath).jobs)) {
-      const envBlocks = [job.env ?? {}, ...job.steps.map((step) => step.env ?? {})];
-      for (const env of envBlocks) {
-        for (const [k, v] of Object.entries(env)) {
-          const m = /\|\|\s*['"]?([^'"]+)['"]?\s*\}\}\s*$/.exec(String(v));
-          if (m !== null) fallbacks[k] = m[1]!;
-        }
-      }
-    }
-    return fallbacks;
-  };
+  const budgetEnvValues = (envKey: string): readonly string[] =>
+    Object.values(workflowAt(WORKFLOWS, ".github/workflows/review-reusable.yaml").jobs)
+      .flatMap((job) => [job, ...job.steps])
+      .flatMap(({ env }) => Object.entries(env ?? {}))
+      .flatMap(([key, value]) => (key === envKey ? [String(value)] : []));
 
   const ENV_TO_INPUT: Readonly<Record<string, string>> = {
     FULL_TIME_LIMIT: "full_review_time_limit",
@@ -1125,11 +1117,11 @@ describe("route budget parity — the example's literals mirror the reusable inp
     }
   });
 
-  it("every env-coercion fallback equals its input default — an unset consumer var receives the default, not a drift", () => {
+  it("every budget variable falls back to its input default — an unset consumer var receives the default, not a drift", () => {
     const reusable = inputDefaults(".github/workflows/review-reusable.yaml");
-    const fallbacks = envCoercionFallbacks(".github/workflows/review-reusable.yaml");
     for (const [envKey, inputKey] of Object.entries(ENV_TO_INPUT)) {
-      expect(fallbacks[envKey], envKey).toBe(reusable[inputKey]);
+      const coerced = `\${{ inputs.${inputKey} != '' && inputs.${inputKey} || '${String(reusable[inputKey])}' }}`;
+      expect(new Set(budgetEnvValues(envKey)), envKey).toEqual(new Set([coerced]));
     }
   });
 });

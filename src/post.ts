@@ -2576,7 +2576,7 @@ const supersededBody = (
   existingBody: string | undefined,
 ): string =>
   noticeBody(
-    `${DEFAULT_MARKER}\n\n↩️ **Code review superseded** for \`${headSha.slice(0, 7)}\` — the PR moved on, or a newer review run took over. No action needed. [View this run](${runUrl}) for the record.`,
+    `${DEFAULT_MARKER}\n\n↩️ **Code review superseded** for \`${headSha.slice(0, 7)}\` — a newer review run took over. No action needed. [View this run](${runUrl}) for the record.`,
     existingBody,
   );
 
@@ -2636,7 +2636,7 @@ export const reportIncomplete = async (
   // nothing ever posted) must not CREATE a lone "superseded" sticky — nothing superseded it. Only a
   // run that announced (or already posted its own notice) replaces its placeholder. A superseding run
   // will post its own review, so a missing sticky is not a gap — and a detected-superseded run with
-  // no sticky leaves it to that run rather than post a failure notice SPEC §4.3 forbids.
+  // no sticky leaves it to that run rather than post a failure notice SPEC §3.3 forbids.
   if ((input.cancelled === true || superseded !== null) && existing === null) {
     logLine(
       input.cancelled === true
@@ -2658,31 +2658,30 @@ export const reportIncomplete = async (
   );
 };
 
-// A run is superseded when the PR moved on to a newer head, or a newer run of the review opened a
-// check on this head (SPEC §4.3: a superseded run is informational). Both are proxies: a head move
-// is taken to start a newer review (each push runs CI, and CI's completion the review); a fork PR's
-// head is matched by this run's SHA, so a moved fork head is not seen; and a newer run is seen only
-// once it has opened its check, normally seconds after it starts. The check lookup is best-effort:
-// when it fails, the run is reported as it would be without it.
+// A run is superseded when a newer run of the review took over on the PR's current head (SPEC §3.3: a
+// superseded run is informational). A head that moved is no evidence by itself: its CI may still be
+// running, or may never lead to a review. A fork PR's head is matched by this run's SHA, so a moved fork
+// head is not seen; and a newer run is seen only once it has opened its check, normally seconds after
+// it starts. The lookup is best-effort: when it fails, the run is reported as it would be without it.
 const supersedingRun = async (
   input: ReportIncompleteInput,
   candidates: Awaited<ReturnType<typeof fetchPrCandidates>>,
   prNumber: number,
   ghApi: GhApi,
 ): Promise<string | null> => {
-  const prHead = candidates.find((c) => c.number === prNumber)?.headSha ?? "";
-  if (prHead !== "" && prHead.toLowerCase() !== input.headSha.toLowerCase()) {
-    return `the PR's head moved to ${prHead.slice(0, 7)}`;
-  }
+  const prHead = candidates.find((c) => c.number === prNumber)?.headSha || input.headSha;
   try {
     return supersededOnHead(
-      await fetchChecks(input.repo, input.headSha, ghApi),
+      await fetchChecks(input.repo, prHead, ghApi),
       input.runUrl,
       input.runAttempt,
     )
-      ? "a newer run opened a check on this head"
+      ? `a newer run's check is on ${prHead.slice(0, 7)}`
       : null;
-  } catch {
+  } catch (err) {
+    logLine(
+      `Could not look up a newer run's check (${errMsg(err)}) — reporting this run as not superseded`,
+    );
     return null;
   }
 };

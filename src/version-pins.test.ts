@@ -406,19 +406,21 @@ describe("harden-runner pins", () => {
     if (locks.map((step) => String(step.with?.["egress-policy"])).join() !== "block")
       return "not exactly one block-mode lock";
     if (isSkippable(locks[0] ?? {})) return "the lock can be skipped";
-    if (hostsOf(locks[0] ?? {}).join() !== (EXPECTED_HOSTS[name] ?? []).join())
-      return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${(EXPECTED_HOSTS[name] ?? ["(no entry)"]).join(" ")}`;
+    const expectedHosts = EXPECTED_HOSTS[name];
+    if (expectedHosts === undefined) return "EXPECTED_HOSTS has no entry for this job";
+    if (hostsOf(locks[0] ?? {}).join() !== expectedHosts.join())
+      return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${expectedHosts.join(" ")}`;
     const lockExtras = [
       ...keysOutside(["name", "uses", "with", "if", "continue-on-error"], locks[0]),
       ...keysOutside(["egress-policy", "allowed-endpoints"], locks[0]?.with),
     ];
     if (lockExtras.length > 0) return `the lock also sets ${lockExtras.join(", ")}`;
-    if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 1))))
-      return "a step before the canary names a token or a secret";
     const canary = steps[lock + 1];
     if (canary === undefined || !isCanary(canary)) return "no canary directly after the lock";
     const canaryExtras = keysOutside(["id", "name", "run", "if", "continue-on-error"], canary);
     if (canaryExtras.length > 0) return `the canary also sets ${canaryExtras.join(", ")}`;
+    if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 2))))
+      return "a step up to the canary names a token or a secret";
     if (isSkippable(canary)) return "the canary can be skipped";
     if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
     const gitHubProbe = {
@@ -532,8 +534,11 @@ describe("harden-runner pins", () => {
         [{ run: "echo ${{ github.token }}" }, ...steps],
         [{ run: "echo ${{ secrets.PASSWORD }}" }, ...steps],
         changing(isLock, { name: "${{ github.token }}" }),
+        changing(isCanary, { run: "echo ${{ github.token }}" }),
       ].map(problemWith),
-    ).toEqual(Array(3).fill("a step before the canary names a token or a secret"));
+    ).toEqual(Array(4).fill("a step up to the canary names a token or a secret"));
+    const openLock = changing(isLock, { with: { "egress-policy": "block" } });
+    expect(lockProblem("new-job", { steps: openLock }, "")).toContain("EXPECTED_HOSTS");
   });
 
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {

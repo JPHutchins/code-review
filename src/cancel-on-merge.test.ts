@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { workflowOf, type Concurrency, type Workflow } from "./test-util.js";
+import { jobOf, workflowOf, type Concurrency, type Workflow } from "./test-util.js";
 
 const declaredGroups = ({ concurrency, jobs }: Workflow): readonly Concurrency[] =>
   [concurrency, ...Object.values(jobs).map((job) => job.concurrency)].flatMap((declared) =>
@@ -39,7 +39,7 @@ describe("cancel-on-merge concurrency group (#183)", () => {
   const [expected] = reviewGroups;
 
   it.each(["review", "comment"])("the %s job holds that group in the reusable", (name) => {
-    const jobs = { [name]: reusable.jobs[name] ?? { steps: [] } };
+    const jobs = { [name]: jobOf(reusable, name) };
     expect(groupsFrom("inputs", { ...reusable, jobs })).toEqual([expected]);
   });
 

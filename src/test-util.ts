@@ -121,6 +121,7 @@ export type Job = Readonly<Omit<t.TypeOf<typeof JobCodec>, "steps">> & {
   readonly steps: readonly Step[];
 };
 export type Workflow = Readonly<Omit<t.TypeOf<typeof WorkflowCodec>, "jobs">> & {
+  readonly path: string;
   readonly jobs: Readonly<Record<string, Job>>;
 };
 
@@ -150,6 +151,7 @@ export const parseWorkflow = (path: string, text: string): Workflow => {
   if (Object.keys(decoded.right.jobs).length === 0) throw new Error(`${path} has no jobs`);
   return {
     ...decoded.right,
+    path,
     jobs: Object.fromEntries(
       Object.entries(decoded.right.jobs).map(([name, job]) => [
         name,
@@ -171,6 +173,12 @@ export const workflowAt = (
   const workflow = workflows[path];
   if (workflow === undefined) throw new Error(`${path} is not a workflow in this repository`);
   return workflow;
+};
+
+export const jobOf = ({ path, jobs }: Workflow, name: string): Job => {
+  const job = jobs[name];
+  if (job === undefined) throw new Error(`${path} has no job named ${name}`);
+  return job;
 };
 
 export const stepsOf = (workflow: Workflow): readonly Step[] =>

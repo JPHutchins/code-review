@@ -6,6 +6,7 @@ import {
   allWorkflows,
   asPermissionSet,
   isReusable,
+  jobOf,
   readRepoFile,
   repoRoot,
   WORKFLOW_DIRECTORIES,
@@ -379,9 +380,9 @@ describe("harden-runner pins", () => {
     );
   });
 
-  const ANNOUNCE_STEPS =
-    workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]?.steps ?? [];
-  const CANONICAL_CANARY = canaryCommands(ANNOUNCE_STEPS.find(isCanary) ?? {});
+  const REUSABLE = workflowOf(".github/workflows/review-reusable.yaml");
+  const announceSteps = (): readonly Step[] => jobOf(REUSABLE, "announce").steps;
+  const canonicalCanary = (): string => canaryCommands(announceSteps().find(isCanary) ?? {});
 
   const keysOutside = (allowed: readonly string[], value: object = {}): readonly string[] =>
     Object.keys(value).filter((key) => !allowed.includes(key));
@@ -408,11 +409,11 @@ describe("harden-runner pins", () => {
     if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 2))))
       return "a step up to the canary names a token or a secret";
     if (isSkippable(canary)) return "the canary can be skipped";
-    if (canaryCommands(canary) !== CANONICAL_CANARY) return "the canary differs from announce's";
+    if (canaryCommands(canary) !== canonicalCanary()) return "the canary differs from announce's";
     const gitHubProbe = {
       name: GITHUB_PROBE,
       env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
-      run: ANNOUNCE_STEPS.find((step) => step.name === GITHUB_PROBE)?.run,
+      run: announceSteps().find((step) => step.name === GITHUB_PROBE)?.run,
     };
     if (!isDeepStrictEqual(steps[lock + 2], gitHubProbe))
       return "no GitHub probe like announce's directly after the canary";
@@ -429,9 +430,9 @@ describe("harden-runner pins", () => {
   };
 
   it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary and GitHub probe directly after the lock, and bounds its run time", () => {
-    expect(CANONICAL_CANARY).toContain("https://example.com");
-    expect(CANONICAL_CANARY).toContain("https://example.org");
-    expect(CANONICAL_CANARY).toContain("exit 1");
+    expect(canonicalCanary()).toContain("https://example.com");
+    expect(canonicalCanary()).toContain("https://example.org");
+    expect(canonicalCanary()).toContain("exit 1");
     const jobs = reviewWorkflows().flatMap((path) => {
       const workflow = workflowOf(path);
       return Object.entries(workflow.jobs).flatMap(([name, job]) => {
@@ -487,6 +488,7 @@ describe("harden-runner pins", () => {
   const problemWith = (steps: readonly Step[]): string | null => lockProblem("announce", { steps });
 
   it("names what a lock, its canary or its GitHub probe may not have", () => {
+    const ANNOUNCE_STEPS = announceSteps();
     const changing = (isChanged: (step: Step) => boolean, extra: object): readonly Step[] =>
       ANNOUNCE_STEPS.map((step) => (isChanged(step) ? { ...step, ...extra } : step));
     expect(problemWith(ANNOUNCE_STEPS)).toBeNull();
@@ -524,6 +526,7 @@ describe("harden-runner pins", () => {
   });
 
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {
+    const ANNOUNCE_STEPS = announceSteps();
     expect(problemWith(ANNOUNCE_STEPS)).toBeNull();
     expect(problemWith([...ANNOUNCE_STEPS, { name: "Later", if: "failure()" }])).toContain("Later");
     expect(
@@ -540,11 +543,11 @@ describe("harden-runner pins", () => {
         if (announce === undefined) return [];
         const opensCheckRun = (step: Step): boolean =>
           step.run?.includes("code-review check-run in_progress") === true;
-        return [`${path}: ${String(announce.steps.find(opensCheckRun)?.if)}`];
+        return [`${path} → announce: ${String(announce.steps.find(opensCheckRun)?.if)}`];
       }),
     ).toEqual([
-      ".github/workflows/review-reusable.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
-      "examples/workflows/review.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
+      ".github/workflows/review-reusable.yaml → announce: ${{ always() && steps.canary.outcome == 'success' }}",
+      "examples/workflows/review.yaml → announce: ${{ always() && steps.canary.outcome == 'success' }}",
     ]);
   });
 });

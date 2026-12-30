@@ -5,7 +5,7 @@ import { writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { GhApi, PostInput, AnnounceInput } from "./post.js";
+import type { GhApi, PostInput, AnnounceInput, ReportIncompleteInput } from "./post.js";
 import {
   post,
   announce,
@@ -3675,6 +3675,10 @@ const mkAnnounceInput = (overrides: Partial<AnnounceInput> = {}): AnnounceInput 
   ...overrides,
 });
 
+const mkIncompleteInput = (
+  overrides: Partial<ReportIncompleteInput> = {},
+): ReportIncompleteInput => ({ ...mkAnnounceInput(), runAttempt: 1, ...overrides });
+
 const AGENTS_DIRECTIVE = AGENTS_STOP_DIRECTIVE;
 const FINDINGS_MARKER = "<!-- code-review:findings-json;base64 eyJhIjoxfQ== -->";
 const REVIEWED_SHA_MARKER = `<!-- reviewed-sha: ${"a".repeat(40)} -->`;
@@ -3933,7 +3937,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       },
     ]);
 
-    await reportIncomplete(mkAnnounceInput(), api);
+    await reportIncomplete(mkIncompleteInput(), api);
 
     const postCall = calls().find(
       (c) =>
@@ -3950,7 +3954,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     expect(body).toContain("Re-run its failed jobs");
   });
 
-  // SPEC §4.3: a superseded run is informational. finalize cannot tell a comment job a newer run
+  // SPEC §3.3: a superseded run is informational. finalize cannot tell a comment job a newer run
   // cancelled from one that was lost, so report-incomplete detects the supersede itself.
   describe("a superseded run posts the informational notice, never the failure one", () => {
     const runUrl = "https://github.com/owner/repo/actions/runs/12345";
@@ -3959,47 +3963,57 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       "",
       `🔄 **Code review in progress** for \`abc123d\` — see the [workflow run](${runUrl})`,
     ].join("\n");
-    const patchedBody = async (prHead: string, checks: string): Promise<string> => {
+    const ownHead = "abc123def456";
+    const movedHead = "f".repeat(40);
+    const ownCheck = jsonLines([openCheck(1, "12345")]);
+    const newerRunCheck = jsonLines([openCheck(2, "12399")]);
+    const reported = async (
+      prHead: string,
+      checksByHead: Readonly<Record<string, string>>,
+      sticky: string | null = ownPlaceholder,
+    ): Promise<string | undefined> => {
       const { api, calls } = mkMockGhApi([
-        { match: (a) => a[0]?.includes("/check-runs") ?? false, response: checks },
+        ...Object.entries(checksByHead).map(([sha, response]) => ({
+          match: (a: readonly string[]) => a[0]?.includes(`/${sha}/check-runs`) ?? false,
+          response,
+        })),
         {
-          match: (a) => a[0]?.startsWith("repos/owner/repo/commits/") ?? false,
+          match: (a) => a[0] === `repos/owner/repo/commits/${ownHead}/pulls`,
           response: `{"number":42,"state":"open","headRef":"feature-branch","headSha":"${prHead}"}\n`,
         },
-        { match: commentsMatch, response: commentRow(999, ownPlaceholder) },
-        { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
+        {
+          match: (a) => a.includes("--input"),
+          response: '{"id": 555, "html_url": "https://example.com/c/555"}',
+        },
+        { match: commentsMatch, response: sticky === null ? "" : commentRow(999, sticky) },
       ]);
-      await reportIncomplete(mkAnnounceInput({ runUrl }), api);
-      const patch = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
-      return (JSON.parse(patch!.stdin!) as CommentBody).body;
+      await reportIncomplete(mkIncompleteInput({ runUrl }), api);
+      const write = calls().find((c) => c.args.includes("--input"));
+      return write && (JSON.parse(write.stdin!) as CommentBody).body;
     };
-    const newerRunCheck = jsonLines([openCheck(2, "12399")]);
 
-    it("when the PR's head moved past this run's commit", async () => {
-      const body = await patchedBody("f".repeat(40), "");
+    it.each([
+      ["this run's head", ownHead, { [ownHead]: newerRunCheck }],
+      ["the head the PR moved to", movedHead, { [ownHead]: ownCheck, [movedHead]: newerRunCheck }],
+    ])("when a newer run opened a check on %s", async (_case, prHead, checks) => {
+      const body = await reported(prHead, checks);
       expect(body).toContain("Code review superseded");
-      expect(body).toContain("the PR moved on, or a newer review run took over");
       expect(body).not.toContain("did not complete");
       expect(body).not.toContain("cancelled before completing");
+      expect(await reported(prHead, checks, null)).toBeUndefined();
     });
 
-    it("when a newer run opened a check on the same head", async () => {
-      const body = await patchedBody("abc123def456", newerRunCheck);
-      expect(body).toContain("Code review superseded");
-      expect(body).not.toContain("did not complete");
+    it("but a moved head that no newer run reviews is a review that did not complete", async () => {
+      const checks = { [ownHead]: ownCheck, [movedHead]: "" };
+      expect(await reported(movedHead, checks)).toContain("Code review did not complete");
+      expect(await reported(movedHead, checks, null)).toContain("Code review did not complete");
     });
 
-    it("leaves a missing sticky to the superseding run, posting no notice of its own", async () => {
-      const { api, calls } = mkMockGhApi([
-        { match: (a) => a[0]?.includes("/check-runs") ?? false, response: "" },
-        {
-          match: (a) => a[0]?.startsWith("repos/owner/repo/commits/") ?? false,
-          response: `{"number":42,"state":"open","headRef":"feature-branch","headSha":"${"f".repeat(40)}"}\n`,
-        },
-        { match: commentsMatch, response: "" },
-      ]);
-      await reportIncomplete(mkAnnounceInput({ runUrl }), api);
-      expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
+    it("and so is a run whose lookup of a newer check failed, which the log says", async () => {
+      const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      expect(await reported(ownHead, {})).toContain("Code review did not complete");
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("Could not look up"));
+      stderrSpy.mockRestore();
     });
 
     it("looks no checks up when the sticky already belongs to another run", async () => {
@@ -4015,14 +4029,15 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
           response: commentRow(999, ownPlaceholder.replace("/runs/12345", "/runs/12399")),
         },
       ]);
-      await reportIncomplete(mkAnnounceInput({ runUrl }), api);
+      await reportIncomplete(mkIncompleteInput({ runUrl }), api);
       expect(calls().some((c) => c.args[0]?.includes("/check-runs") ?? false)).toBe(false);
       expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     });
 
     it("but a run nothing superseded still reports that its review did not complete", async () => {
-      const ownCheck = jsonLines([openCheck(1, "12345")]);
-      expect(await patchedBody("abc123def456", ownCheck)).toContain("Code review did not complete");
+      expect(await reported(ownHead, { [ownHead]: ownCheck })).toContain(
+        "Code review did not complete",
+      );
     });
   });
 
@@ -4043,7 +4058,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
     ]);
 
-    await reportIncomplete(mkAnnounceInput({ runUrl }), api);
+    await reportIncomplete(mkIncompleteInput({ runUrl }), api);
 
     const patchCall = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
     const body = (JSON.parse(patchCall!.stdin!) as CommentBody).body;
@@ -4067,7 +4082,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     await reportIncomplete(
-      mkAnnounceInput({ runUrl: "https://github.com/owner/repo/actions/runs/12345" }),
+      mkIncompleteInput({ runUrl: "https://github.com/owner/repo/actions/runs/12345" }),
       api,
     );
 
@@ -4089,7 +4104,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     ]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await reportIncomplete(mkAnnounceInput(), api);
+    await reportIncomplete(mkIncompleteInput(), api);
 
     expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("already reflects a completed"));
@@ -4109,7 +4124,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
     ]);
 
-    await reportIncomplete({ ...mkAnnounceInput({ runUrl }), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ runUrl, cancelled: true }), api);
 
     const patchCall = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
     const body = (JSON.parse(patchCall!.stdin!) as CommentBody).body;
@@ -4132,7 +4147,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const { api, calls } = mkMockGhApi([openPr, { match: commentsMatch, response: "" }]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await reportIncomplete({ ...mkAnnounceInput(), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ cancelled: true }), api);
 
     expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("no sticky to supersede"));
@@ -4156,7 +4171,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
     ]);
 
-    await reportIncomplete({ ...mkAnnounceInput({ runUrl }), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ runUrl, cancelled: true }), api);
 
     const patchCall = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
     const body = (JSON.parse(patchCall!.stdin!) as CommentBody).body;
@@ -4180,10 +4195,10 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     await reportIncomplete(
-      {
-        ...mkAnnounceInput({ runUrl: "https://github.com/owner/repo/actions/runs/12345" }),
+      mkIncompleteInput({
+        runUrl: "https://github.com/owner/repo/actions/runs/12345",
         cancelled: true,
-      },
+      }),
       api,
     );
 
@@ -4207,10 +4222,10 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     await reportIncomplete(
-      {
-        ...mkAnnounceInput({ runUrl: "https://github.com/owner/repo/actions/runs/123" }),
+      mkIncompleteInput({
+        runUrl: "https://github.com/owner/repo/actions/runs/123",
         cancelled: true,
-      },
+      }),
       api,
     );
 
@@ -4232,7 +4247,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     ]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await reportIncomplete({ ...mkAnnounceInput(), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ cancelled: true }), api);
 
     expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("already reflects a completed"));

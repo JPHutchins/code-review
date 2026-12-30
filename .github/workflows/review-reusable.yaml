@@ -1841,7 +1841,7 @@ jobs:
   #     (it ended before reporting — a lost findings download, a runner that lost GitHub), post the
   #     "did not complete" sticky and finalize the check `failure`; neither command overwrites a
   #     completed review, and a run a newer one superseded gets the informational notice instead
-  #     (report-incomplete sees the PR's head move or a newer run's check; check-run the check).
+  #     (report-incomplete looks for its check on the PR's current head, check-run on this run's).
   #     With `posted` set (true: it landed; false: it chose not to post), settle the check `neutral`
   #     only — a posted review must not be re-requested or failed.
   # The has_findings guard excludes a review that DID post (including an honest triage-error notice)
@@ -1966,8 +1966,8 @@ jobs:
             # NO signal at all (POSTED = ''): a lost findings download, or a runner that lost GitHub
             # before the job could report. A post that did land stays, since neither command
             # overwrites a completed review. A run a newer one superseded gets the informational
-            # notice instead: report-incomplete sees the PR's head move or a newer run's check on this
-            # head, check-run the newer check — once that run has opened it, so a finalize
+            # notice instead: report-incomplete looks for the newer run's check on the PR's current
+            # head, check-run on this run's head — once that run has opened it, so a finalize
             # that wins that race still reports not-landed. A succeeded review with posted=false
             # settles neutral below.
             code-review report-incomplete \

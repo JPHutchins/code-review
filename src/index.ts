@@ -2013,6 +2013,9 @@ const announceCmd = defineCommand({
   },
 });
 
+const currentRunAttempt = (): number =>
+  Number(/^[1-9]\d*$/.exec(process.env["GITHUB_RUN_ATTEMPT"] ?? "")?.[0] ?? 1);
+
 const isCheckIntent = (s: string): s is CheckIntent =>
   s === "in_progress" || s === "neutral" || s === "failure" || s === "cancelled";
 
@@ -2020,7 +2023,7 @@ const checkRunCmd = defineCommand({
   meta: {
     name: "check-run",
     description:
-      "Upsert the native 'Code review' check-run on the head SHA — the attribution surface that appears in the PR's own checks list and (writing to the base repo) works for fork PRs too. `in_progress` at review start, `neutral` when the review completes, `failure` when it didn't (`cancelled` instead when a newer run's check is on the same head — a superseded run is informational), `cancelled` when a cancelled review settles its own check (matched by the run id in its external_id, so it never touches a superseding run's check). Forward-only: `failure`/`cancelled` never overwrite a completed review.",
+      "Upsert the native 'Code review' check-run on the head SHA — the attribution surface that appears in the PR's own checks list and (writing to the base repo) works for fork PRs too. `in_progress` at review start, `neutral` when the review completes, `failure` when it didn't (`cancelled` instead when a newer run of the review took over on the same head — a superseded run is informational, and gets no check when it opened none), `cancelled` when a cancelled review settles its own check (matched by the run id in its external_id, so it never touches a superseding run's check). Forward-only: `failure`/`cancelled` never overwrite a completed review.",
   },
   args: {
     repo: { type: "string", description: "Repository (owner/name)", required: true },
@@ -2056,6 +2059,7 @@ const checkRunCmd = defineCommand({
       headSha: args["head-sha"],
       intent: args.status,
       runUrl: args["run-url"],
+      runAttempt: currentRunAttempt(),
     }).catch((err: unknown) => {
       annotate(
         "warning",
@@ -2069,7 +2073,7 @@ const reportIncompleteCmd = defineCommand({
   meta: {
     name: "report-incomplete",
     description:
-      "Post (or update) the sticky when a round's review never reached the PR (its review job failed, or its comment job ended without posting) — an attributed 'did not complete' notice linking the run, telling the reader to re-run its failed jobs or re-request; with --cancelled, or when a newer run superseded this one (the PR's head moved, or a newer run's check is on this head), the informational 'superseded — no action needed' notice instead (issue #139). Never buries a completed review, and never overwrites a superseding run's live in-progress placeholder.",
+      "Post (or update) the sticky when a round's review never reached the PR (its review job failed, or its comment job ended without posting) — an attributed 'did not complete' notice linking the run, telling the reader to re-run its failed jobs or re-request; with --cancelled, or when a newer run of the review took over on the PR's current head, the informational 'superseded — no action needed' notice instead (issue #139), which only ever replaces a sticky of this run. Never buries a completed review, and never overwrites a superseding run's live in-progress placeholder.",
   },
   args: {
     repo: { type: "string", description: "Repository (owner/name)", required: true },
@@ -2106,6 +2110,7 @@ const reportIncompleteCmd = defineCommand({
       runUrl: args["run-url"],
       headBranch: args["head-branch"],
       cancelled: args.cancelled,
+      runAttempt: currentRunAttempt(),
     }).catch((err: unknown) => {
       annotate(
         "warning",

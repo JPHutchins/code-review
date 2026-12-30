@@ -27,7 +27,8 @@ gets the fast "mechanic" that proposes minimal fixes from the failing-job logs.
 - **`finalize` job** — reaches a terminal state for the check-run whenever `comment` won't. A
   hard-**failed** review, or a review whose `comment` job ended without reporting a post, gets an
   attributed "did not complete" sticky offering a re-run of the failed jobs or a re-request
-  (`code-review report-incomplete`) and a `failure` check; a **cancelled** review (typically superseded by a newer
+  (`code-review report-incomplete`) and a `failure` check, unless a newer review run took over (its check
+  on the PR's current head decides the sticky, one on this run's head the check); a **cancelled** review (typically superseded by a newer
   run on the same branch) gets an informational "superseded — no action needed" sticky
   (`report-incomplete --cancelled`), *not* the failure reading — a superseded run is not an operational
   failure ([#139](../../../issues/139)) — and settles the check this run's announce created to

@@ -183,18 +183,28 @@ export interface CheckRunInput {
   readonly headSha: string;
   readonly intent: CheckIntent;
   readonly runUrl: string;
+  readonly runAttempt: number;
 }
 
-// A newer run of the review on the same head superseded this one: one of its jobs opened a check
-// with a larger run id. A superseded run is informational, never a failure. Scoped to the commit, not the
-// PR: a newer review of another PR at this exact head also counts — rare, and only informational.
-export const supersededOnHead = (checks: readonly ExistingCheck[], runUrl: string): boolean => {
+// A re-run keeps its run id, so a review with a larger id may have ended before this attempt began:
+// after a first attempt, only one still running is known to be newer.
+const tookOver = (check: ExistingCheck, runAttempt: number): boolean =>
+  check.status !== "completed" || (runAttempt === 1 && settled.has(check.conclusion ?? ""));
+
+// A newer run of the review superseded this one: one of its jobs opened a check with a larger run id,
+// and that run took over. A superseded run is informational, never a failure. Scoped to the commit, not
+// the PR: a newer review of another PR at this exact head also counts — rare, and only informational.
+export const supersededOnHead = (
+  checks: readonly ExistingCheck[],
+  runUrl: string,
+  runAttempt: number,
+): boolean => {
   const runId = runIdFromUrl(runUrl);
   return (
     runId !== null &&
     checks.some((c) => {
       const id = checkRunId(c);
-      return id !== null && Number(id) > Number(runId);
+      return id !== null && Number(id) > Number(runId) && tookOver(c, runAttempt);
     })
   );
 };
@@ -205,7 +215,7 @@ export const checkRun = async (input: CheckRunInput, ghApi: GhApi = runGhApi): P
   const runId = runIdFromUrl(input.runUrl);
   const checks = await fetchChecks(input.repo, input.headSha, ghApi);
   const intent: CheckIntent =
-    input.intent === "failure" && supersededOnHead(checks, input.runUrl)
+    input.intent === "failure" && supersededOnHead(checks, input.runUrl, input.runAttempt)
       ? "cancelled"
       : input.intent;
   const action =

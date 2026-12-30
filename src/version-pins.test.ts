@@ -192,7 +192,7 @@ describe("harden-runner pins", () => {
   });
 
   // Derived from the jobs' own permissions, so a new write-token job cannot skip the lock unnoticed.
-  // The review workflows are the product; this repo's own ci and release jobs are not in scope.
+  // The review workflows are the product; this repo's own ci and release jobs only audit egress.
   const reviewWorkflows = (): readonly string[] =>
     allWorkflows().filter((path) => /\/review[\w-]*\.ya?ml$/.test(path));
 
@@ -372,6 +372,26 @@ describe("harden-runner pins", () => {
       "timeout-minutes is NaN",
       'timeout-minutes is "10"',
     ]);
+  });
+
+  it("ci and release keep their harden-runner step, with no input but the audit policy", () => {
+    expect(
+      allWorkflows()
+        .filter((path) => !reviewWorkflows().includes(path))
+        .flatMap((path) =>
+          Object.entries(workflowOf(path).jobs).map(([name, job]) => ({
+            job: `${path} → ${name}`,
+            hardenRunner: (job.steps ?? [])
+              .filter(isLock)
+              .map((step) => ({ skippable: isSkippable(step), with: step.with })),
+          })),
+        ),
+    ).toEqual(
+      [".github/workflows/ci.yaml → ci", ".github/workflows/release.yaml → publish"].map((job) => ({
+        job,
+        hardenRunner: [{ skippable: false, with: { "egress-policy": "audit" } }],
+      })),
+    );
   });
 
   const keysOutside = (allowed: readonly string[], value: object = {}): readonly string[] =>

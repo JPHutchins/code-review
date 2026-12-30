@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 10       # a quick job (resolve PR + upsert one comment); bound a hung install/API
     # Its OWN group — survives a superseding run's cancel so the in-progress surfaces still appear.
     concurrency:
-      group: announce-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: announce-${{ github.event.workflow_run.head_repository.full_name != '' && github.event.workflow_run.head_repository.full_name || github.repository }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: true
     permissions:
       contents: read         # the primary `commits/{sha}/pulls` PR lookup reads a commit — 403s without this (the review job resolves fine because it holds contents:read; a no-agent job, so read here is safe)
@@ -129,7 +129,7 @@ jobs:
     runs-on: ubuntu-24.04
     # A newer CI run for the same PR branch cancels an in-flight review + its comment — bounds spend.
     concurrency:
-      group: review-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: review-${{ github.event.workflow_run.head_repository.full_name != '' && github.event.workflow_run.head_repository.full_name || github.repository }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: true
     # No job-level cap by design: the agent is bounded per route by a `timeout` wrapper
     # on each `claude -p` below, so a review is never hard-killed mid-flight — a hard kill loses both
@@ -232,7 +232,7 @@ jobs:
           # may carry the same: neither is left where the jailed agents can read it.
           for conf in /etc/nix/nix.conf /etc/nix/nix.custom.conf "$HOME/.config/nix/nix.conf"; do
             if [ -f "$conf" ] && grep -q 'access-tokens' "$conf"; then
-              sudo sed -i --follow-symlinks '/^[[:space:]]*access-tokens[[:space:]]*=/d' "$conf"
+              sudo sed -i --follow-symlinks -E '/^[[:space:]]*(extra-)?access-tokens[[:space:]]*=/d' "$conf"
             fi
           done
           # The installer's receipt keeps the token too; replaced literally, so the store cache can still
@@ -1261,7 +1261,7 @@ jobs:
     timeout-minutes: 10
     # SAME group as review — a superseding run cancels this run's comment with its review, as a unit.
     concurrency:
-      group: review-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: review-${{ github.event.workflow_run.head_repository.full_name != '' && github.event.workflow_run.head_repository.full_name || github.repository }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: true
     permissions:
       issues: write            # sticky comment via issues-comments endpoint
@@ -1546,7 +1546,7 @@ jobs:
     # finalize cancelling an older one mid-flight, so a superseded run's failure/superseded notice
     # always lands before the next run's finalize.
     concurrency:
-      group: finalize-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      group: finalize-${{ github.event.workflow_run.head_repository.full_name != '' && github.event.workflow_run.head_repository.full_name || github.repository }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10

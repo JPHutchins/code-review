@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { workflowOf } from "./test-util.js";
+import { jobOf, workflowOf } from "./test-util.js";
 
 // Every command that the scripts name, and an empty PATH, so that none reaches the network or waits.
 const STUBS = `
@@ -11,9 +11,10 @@ timeout() { shift; "$@"; }
 sleep() { echo "sleep $1" >&2; }
 `;
 
-const { steps } = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]!;
+const REUSABLE = workflowOf(".github/workflows/review-reusable.yaml");
 
 const runStep = (name: string, env: Readonly<Record<string, string>>) => {
+  const { steps } = jobOf(REUSABLE, "announce");
   const script = steps.find((step) => step.name?.startsWith(name))?.run ?? "exit 99";
   const { status, stdout, stderr } = spawnSync("bash", ["-e", "-c", STUBS + script], {
     env: { PATH: process.env["PATH"], ...env },

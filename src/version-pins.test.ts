@@ -8,6 +8,7 @@ import {
   isReusable,
   readRepoFile,
   repoRoot,
+  WORKFLOW_DIRECTORIES,
   WORKFLOW_EXTENSIONS,
 } from "./test-util.js";
 import { readPackageVersion } from "./index.js";
@@ -118,6 +119,7 @@ const HARDEN_RUNNER = {
   digest: "2729a7c62761011636927c1fdd6ae297c79cf96c",
   release: "v2.24.1",
 } as const;
+const PINNED_USE = `uses: step-security/harden-runner@${HARDEN_RUNNER.digest} # ${HARDEN_RUNNER.release}`;
 
 type Step = {
   id?: unknown;
@@ -140,38 +142,53 @@ type Workflow = { on?: unknown; permissions?: unknown; jobs: Record<string, Job>
 const workflowOf = (path: string): Workflow => parseYaml(readRepoFile(path)) as Workflow;
 
 describe("harden-runner pins", () => {
-  // A `uses:` line (mapping or list form) — a commented-out pin runs nothing, so it is not a site.
-  const HARDEN_RUNNER_RE = /^\s*(?:-\s*)?uses:\s*([\w.-]+)\/harden-runner@(\S+)(?:\s+#\s*(\S+))?/i;
+  const unpinnedUses = (text: string): readonly string[] =>
+    text
+      .split("\n")
+      .flatMap((line, index) =>
+        !/harden-runner@|\buses["']?\s*:.*harden-runner/i.test(line) ||
+        [PINNED_USE, `- ${PINNED_USE}`].includes(line.trim())
+          ? []
+          : [`${String(index + 1)}: ${line.trim()}`],
+      );
 
-  it(`every harden-runner use pins step-security's ${HARDEN_RUNNER.release} by its digest`, () => {
-    const sites = allWorkflows().flatMap((path) =>
-      readRepoFile(path)
-        .split("\n")
-        .flatMap((line, index) => {
-          const match = HARDEN_RUNNER_RE.exec(line);
-          return match === null
-            ? []
-            : [
-                {
-                  at: `${path}:${String(index + 1)}`,
-                  owner: match[1] ?? "",
-                  ref: match[2] ?? "",
-                  label: match[3] ?? "(no label)",
-                },
-              ];
-        }),
-    );
-    expect(sites.length).toBeGreaterThan(0);
+  it(`every line of a YAML or Markdown file that has harden-runner in its \`uses:\`, or with a ref, pins step-security's ${HARDEN_RUNNER.release} by its digest`, () => {
+    expect(PINNED_USE).toMatch(/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+    expect(pinSurfaces()).toContain("./README.md");
     expect(
-      sites
-        .filter(
-          (site) =>
-            site.owner.toLowerCase() !== "step-security" ||
-            site.ref !== HARDEN_RUNNER.digest ||
-            site.label !== HARDEN_RUNNER.release,
-        )
-        .map((site) => `${site.at}: ${site.owner}/harden-runner@${site.ref} # ${site.label}`),
+      pinSurfaces().flatMap((path) =>
+        unpinnedUses(readRepoFile(path)).map((line) => `${path}:${line}`),
+      ),
     ).toEqual([]);
+  });
+
+  it("no workflow file is in a subfolder, where the pins are checked but not the locks", () => {
+    expect(
+      WORKFLOW_DIRECTORIES.flatMap((folder) =>
+        pinSurfaces().filter((path) => path.startsWith(`./${folder}/`) && !path.endsWith(".md")),
+      ).toSorted(),
+    ).toEqual(allWorkflows().map((path) => `./${path}`));
+  });
+
+  it("accepts a line with a harden-runner use only when it is the one pinned line", () => {
+    const ref = `step-security/harden-runner@${HARDEN_RUNNER.digest}`;
+    const refused: readonly string[] = [
+      `uses: "${ref}" # ${HARDEN_RUNNER.release}`,
+      "step-security/harden-runner@v2",
+      "uses: Step-Security/Harden-Runner@v2",
+      `- { uses: ${ref} }`,
+      `uses: ${ref}`,
+      `${PINNED_USE} and more`,
+      `# ${PINNED_USE}`,
+      PINNED_USE.replace("step-security", "a-fork"),
+      "- uses: step-security/harden-runner",
+      '"uses" : docker://step-security/harden-runner:v2',
+    ];
+    expect(unpinnedUses(`- ${PINNED_USE}\n- name: Lock\n  ${PINNED_USE}\n`)).toEqual([]);
+    expect(unpinnedUses("# causes: harden-runner#675, so this job uses: x")).toEqual([]);
+    expect(unpinnedUses(refused.join("\n"))).toEqual(
+      refused.map((line, index) => `${String(index + 1)}: ${line}`),
+    );
   });
 
   // Derived from the jobs' own permissions, so a new write-token job cannot skip the lock unnoticed.

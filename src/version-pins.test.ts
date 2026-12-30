@@ -526,21 +526,18 @@ describe("harden-runner pins", () => {
     ).toContain("steps.canary");
   });
 
-  it("announce opens the check-run even when its sticky failed, in both copies", () => {
+  it("announce opens the check-run even when its sticky failed, in every copy", () => {
     expect(
-      [".github/workflows/review-reusable.yaml", "examples/workflows/review.yaml"]
-        .map(
-          (path) =>
-            workflowOf(path).jobs["announce"]?.steps?.find((step) =>
-              step.run?.includes("code-review check-run in_progress"),
-            )?.if,
-        )
-        .map((condition) =>
-          typeof condition === "string" ? requiredTerms(condition).toSorted() : condition,
-        ),
+      reviewWorkflows().flatMap((path) => {
+        const announce = workflowOf(path).jobs["announce"];
+        if (announce === undefined) return [];
+        const opensCheckRun = (step: Step): boolean =>
+          step.run?.includes("code-review check-run in_progress") === true;
+        return [`${path}: ${String(announce.steps?.find(opensCheckRun)?.if)}`];
+      }),
     ).toEqual([
-      [withoutGroups("always()"), CANARY_GATE],
-      [withoutGroups("always()"), CANARY_GATE],
+      ".github/workflows/review-reusable.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
+      "examples/workflows/review.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
     ]);
   });
 });

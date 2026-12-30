@@ -2677,7 +2677,7 @@ export const reportIncomplete = async (
 // check on this head (SPEC §4.3: a superseded run is informational). Both are proxies: a head move
 // is taken to start a newer review (each push runs CI, and CI's completion the review); a fork PR's
 // head is matched by this run's SHA, so a moved fork head is not seen; and a newer run is seen only
-// once its announce has opened its check, seconds after it starts. The check lookup is best-effort:
+// once it has opened its check, normally seconds after it starts. The check lookup is best-effort:
 // when it fails, the run is reported as it would be without it.
 const supersedingRun = async (
   input: ReportIncompleteInput,

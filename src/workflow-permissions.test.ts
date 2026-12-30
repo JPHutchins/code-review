@@ -1,11 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { parse as parseYaml } from "yaml";
 import {
-  readRepoFile,
-  allWorkflows,
   asPermissionSet,
   isReusable,
+  parsedWorkflows,
+  workflowAt,
+  type Job,
   type PermissionSet,
+  type Workflow,
 } from "./test-util.js";
 
 const ACCESS_RANK = new Map<string, number>([
@@ -25,21 +26,7 @@ const union = (sets: readonly PermissionSet[]): PermissionSet =>
       return merged;
     }, new Map());
 
-type Job = { readonly permissions?: unknown; readonly uses?: unknown };
-
-type Workflow = { readonly on?: unknown; readonly permissions?: unknown; readonly jobs?: unknown };
-
-const workflowOf = (path: string): Workflow => {
-  const parsed: unknown = parseYaml(readRepoFile(path));
-  return parsed !== null && typeof parsed === "object" ? parsed : {};
-};
-
-const jobsOf = (workflow: Workflow): readonly Job[] =>
-  workflow.jobs !== null && typeof workflow.jobs === "object"
-    ? Object.values(workflow.jobs).flatMap((job: unknown) =>
-        job !== null && typeof job === "object" ? [job as Job] : [],
-      )
-    : [];
+const WORKFLOWS = parsedWorkflows();
 
 // A `uses:` edge to one of this project's reusables, by local path or by published ref. Reading it
 // from the parsed job means documentation prose that mentions a `uses:` line cannot invent an edge.
@@ -64,10 +51,10 @@ const requiredBy = (reusablePath: string, seen: readonly string[] = []): Permiss
       `uses: cycle detected — ${reusablePath} was already on the call path: ${[...seen, reusablePath].join(" -> ")}`,
     );
   }
-  const workflow = workflowOf(reusablePath);
+  const workflow = workflowAt(WORKFLOWS, reusablePath);
   return union([
     ...(workflow.permissions !== undefined ? [asPermissionSet(workflow.permissions)] : []),
-    ...jobsOf(workflow).flatMap((job) => {
+    ...Object.values(workflow.jobs).flatMap((job) => {
       const callee = calledReusable(job);
       return [
         ...(job.permissions !== undefined ? [asPermissionSet(job.permissions)] : []),
@@ -90,10 +77,9 @@ const missingGrants = (granted: PermissionSet, required: PermissionSet): readonl
 type CallSite = { readonly path: string; readonly missing: readonly string[] };
 
 const callSites = (): readonly CallSite[] =>
-  allWorkflows().flatMap((path) => {
-    const workflow = workflowOf(path);
+  Object.entries(WORKFLOWS).flatMap(([path, workflow]) => {
     if (isReusable(workflow)) return [];
-    return jobsOf(workflow).flatMap((job) => {
+    return Object.values(workflow.jobs).flatMap((job) => {
       const callee = calledReusable(job);
       return callee === null
         ? []

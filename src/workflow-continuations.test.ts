@@ -1,37 +1,44 @@
 import { afterEach, describe, it, expect } from "vitest";
-import { parse as parseYaml } from "yaml";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readRepoFile, allWorkflows } from "./test-util.js";
+import {
+  allWorkflows,
+  parsedWorkflows,
+  readRepoFile,
+  stepsOf,
+  workflowAt,
+  type Job,
+  type Step,
+} from "./test-util.js";
 import { DISPOSITIONS, RESPONSE_FORM, RULINGS } from "./response-grammar.js";
 import { MAINTAINER_ASSOCIATIONS } from "./responses.js";
 import { LINKED_ISSUES_DIR } from "./linked-issues.js";
 import { budgetMessage, DEFAULT_RESERVE, DONE_RULE } from "./budget.js";
 
+const WORKFLOWS = parsedWorkflows();
+
 // A run script's own text, per step — parsed out of the workflow rather than grepped for, so a step
 // whose shape this file does not model shows up as a missing script instead of passing silently.
-const runScripts = (workflowPath: string): ReadonlyArray<{ step: string; script: string }> => {
-  const doc = parseYaml(readRepoFile(workflowPath)) as unknown;
-  if (doc === null || typeof doc !== "object") return [];
-  const jobs = (doc as { jobs?: unknown }).jobs;
-  if (jobs === null || typeof jobs !== "object") return [];
-  return Object.entries(jobs as Record<string, unknown>).flatMap(([jobName, job]) => {
-    const steps = (job as { steps?: unknown }).steps;
-    if (!Array.isArray(steps)) return [];
-    return steps.flatMap((step: unknown, index: number) => {
-      const run = (step as { run?: unknown }).run;
-      if (typeof run !== "string") return [];
-      const name = (step as { name?: unknown }).name;
-      return [
-        {
-          step: `${workflowPath} → ${jobName} → ${typeof name === "string" ? name : `step ${String(index)}`}`,
-          script: run,
-        },
-      ];
-    });
-  });
+const runScripts = (workflowPath: string): ReadonlyArray<{ step: string; script: string }> =>
+  Object.entries(workflowAt(WORKFLOWS, workflowPath).jobs).flatMap(([jobName, { steps }]) =>
+    steps.flatMap(({ name, run }, index) =>
+      typeof run === "string"
+        ? [
+            {
+              step: `${workflowPath} → ${jobName} → ${name ?? `step ${String(index)}`}`,
+              script: run,
+            },
+          ]
+        : [],
+    ),
+  );
+
+const stepNamed = (workflowPath: string, name: string): Step => {
+  const found = stepsOf(workflowAt(WORKFLOWS, workflowPath)).filter((step) => step.name === name);
+  expect(found, `${workflowPath} → ${name}`).toHaveLength(1);
+  return found[0]!;
 };
 
 // A line that is only an argument — a quoted array expansion or a bare long option — cannot begin a
@@ -507,18 +514,13 @@ describe("the issues a PR closes — the triage screens them and the review is t
       ]) {
         expect(scriptOfStep(step)).toContain(indexCheck);
       }
-      const doc = parseYaml(readRepoFile(workflowPath)) as {
-        jobs: Record<string, { steps?: { name?: string; env?: Record<string, string> }[] }>;
-      };
-      const envOf = (name: string): Record<string, string> | undefined =>
-        Object.values(doc.jobs)
-          .flatMap((job) => job.steps ?? [])
-          .find((step) => step.name === name)?.env;
       for (const name of ["Phase 1 — security triage", "Phase 2 — agentic review"]) {
-        expect(envOf(name)?.["LINKED_ISSUES"]).toBe("${{ steps.gather.outputs.linked_issues }}");
+        expect(stepNamed(workflowPath, name).env?.["LINKED_ISSUES"]).toBe(
+          "${{ steps.gather.outputs.linked_issues }}",
+        );
       }
       // The triage's bound grows with the issue files gather staged; an older CLI emits none: 3m.
-      expect(envOf("Phase 1 — security triage")?.["TRIAGE_WALL"]).toBe(
+      expect(stepNamed(workflowPath, "Phase 1 — security triage").env?.["TRIAGE_WALL"]).toBe(
         "${{ steps.gather.outputs.triage_wall }}",
       );
       expect(
@@ -569,22 +571,6 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
     const dir = mkdtempSync(join(tmpdir(), "nix-jail-"));
     roots.push(dir);
     return dir;
-  };
-  type Step = {
-    name?: string;
-    id?: string;
-    if?: string;
-    env?: Record<string, string>;
-    run?: string;
-  };
-  const stepsOf = (workflowPath: string): readonly Step[] =>
-    Object.values(
-      (parseYaml(readRepoFile(workflowPath)) as { jobs: Record<string, { steps?: Step[] }> }).jobs,
-    ).flatMap((job) => job.steps ?? []);
-  const stepNamed = (workflowPath: string, name: string): Step => {
-    const found = stepsOf(workflowPath).filter((candidate) => candidate.name === name);
-    expect(found, name).toHaveLength(1);
-    return found[0]!;
   };
   // An `srt` that answers for the jailed command the way the real one ends: `true` exits STUB_TRUE_RC
   // (0 unless set), anything else prints STUB_OUT and exits STUB_RC. The real srt passes its child's
@@ -648,22 +634,33 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
       expect(linesOf(path, JAIL)).toContain(
         "timeout 30s bwrap --unshare-net --unshare-user --bind / / -- /bin/sh -c 'exit 0' \\",
       );
-      for (const argument of [
-        '--extra "$EXTRA_ENDPOINTS"',
-        '--known-model-host "$KNOWN_MODEL_HOSTS"',
-        "--strict-host",
-      ]) {
-        expect(linesOf(path, JAIL)).toContain(`${argument} \\`);
-      }
+      expect(between(linesOf(path, JAIL), "code-review sandbox-config", "--out")).toEqual([
+        "code-review sandbox-config \\",
+        '--api-base-url "$API_BASE_URL" \\',
+        '--extra "$EXTRA_ENDPOINTS" \\',
+        '--known-model-host "$KNOWN_MODEL_HOSTS" \\',
+        "--strict-host \\",
+        '"${SOCKET_ARGS[@]}" \\',
+        '--out "$RUNNER_TEMP/sandbox.json"',
+      ]);
+      expect(between(linesOf(path, JAIL), "for conf in /etc/nix/nix.conf", "done")).toEqual([
+        'for conf in /etc/nix/nix.conf /etc/nix/nix.custom.conf "$HOME/.config/nix/nix.conf"; do',
+        `if [ -f "$conf" ] && grep -q 'access-tokens' "$conf"; then`,
+        `sudo sed -i --follow-symlinks '/^[[:space:]]*access-tokens[[:space:]]*=/d' "$conf"`,
+        "fi",
+        "done",
+      ]);
       expect(stepNamed(path, JAIL).env?.["JOB_TOKEN"]).toBe("${{ github.token }}");
       // sudo logs its command line where the runner user can read it: the token never rides in it.
       const sudoCommands = linesOf(path, JAIL)
         .flatMap((line) => line.split("|"))
         .filter((command) => /\bsudo\b/.test(command));
       expect(sudoCommands.filter((command) => command.includes("JOB_TOKEN"))).toEqual([]);
-      expect(linesOf(path, JAIL)).toContain(
+      expect(between(linesOf(path, JAIL), "if [ -f /nix/receipt.json ]", "fi")).toEqual([
+        'if [ -f /nix/receipt.json ] && [ -n "${JOB_TOKEN:-}" ]; then',
         'printf \'%s\' "$JOB_TOKEN" | sudo python3 -c \'import sys; token = sys.stdin.read(); path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace(token, "redacted"))\' /nix/receipt.json',
-      );
+        "fi",
+      ]);
     }
     expect(opening(example)).toEqual(opening(reusable));
     for (const name of [CANARY, TOKEN, RELEASE]) {
@@ -683,9 +680,7 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
       EXTRA_ENDPOINTS: "${{ vars.EXTRA_ENDPOINTS }}",
       KNOWN_MODEL_HOSTS: "${{ vars.KNOWN_MODEL_HOSTS }}",
     });
-    const onComment = parseYaml(readRepoFile("examples/workflows/review-on-comment.yaml")) as {
-      jobs: Record<string, { with?: Record<string, unknown> }>;
-    };
+    const onComment = workflowAt(WORKFLOWS, "examples/workflows/review-on-comment.yaml");
     expect(Object.values(onComment.jobs).map((job) => job.with)).toEqual([
       expect.objectContaining({
         extra_endpoints: "${{ vars.EXTRA_ENDPOINTS }}",
@@ -838,7 +833,7 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
     });
 
     it(`${workflowPath}: the job token is searched for from inside the jail, after the checkout's copy is gone and before any agent`, () => {
-      const names = stepsOf(workflowPath).map((step) => step.name);
+      const names = stepsOf(workflowAt(WORKFLOWS, workflowPath)).map((step) => step.name);
       const removal = names.indexOf("Remove the persisted git credential before the jailed agents");
       const search = names.indexOf(TOKEN);
       expect(removal).toBeGreaterThanOrEqual(0);
@@ -999,10 +994,10 @@ describe("mechanic prompt assembly — the notes reach the prompt in the same or
 
 describe("route budget parity — the example's literals mirror the reusable input defaults", () => {
   const inputDefaults = (workflowPath: string): Readonly<Record<string, string>> => {
-    const doc = parseYaml(readRepoFile(workflowPath)) as {
+    const { on } = workflowAt(WORKFLOWS, workflowPath) as {
       on?: { workflow_call?: { inputs?: Record<string, { default?: string | number }> } };
     };
-    const inputs = doc.on?.workflow_call?.inputs ?? {};
+    const inputs = on?.workflow_call?.inputs ?? {};
     return Object.fromEntries(
       Object.entries(inputs).flatMap(([k, v]) =>
         v.default === undefined ? [] : [[k, String(v.default)]],
@@ -1040,18 +1035,12 @@ describe("route budget parity — the example's literals mirror the reusable inp
   // The empty-string coercion fallbacks a consumer actually receives when it wires an unset var —
   // `${{ inputs.X != '' && inputs.X || '<literal>' }}` — are budget sites of their own.
   const envCoercionFallbacks = (workflowPath: string): Readonly<Record<string, string>> => {
-    const doc = parseYaml(readRepoFile(workflowPath)) as {
-      jobs?: Record<
-        string,
-        { env?: Record<string, string>; steps?: ReadonlyArray<{ env?: Record<string, string> }> }
-      >;
-    };
     const fallbacks: Record<string, string> = {};
-    for (const job of Object.values(doc.jobs ?? {})) {
-      const envBlocks = [job.env ?? {}, ...(job.steps ?? []).map((step) => step.env ?? {})];
+    for (const job of Object.values(workflowAt(WORKFLOWS, workflowPath).jobs)) {
+      const envBlocks = [job.env ?? {}, ...job.steps.map((step) => step.env ?? {})];
       for (const env of envBlocks) {
         for (const [k, v] of Object.entries(env)) {
-          const m = /\|\|\s*['"]?([^'"]+)['"]?\s*\}\}\s*$/.exec(v);
+          const m = /\|\|\s*['"]?([^'"]+)['"]?\s*\}\}\s*$/.exec(String(v));
           if (m !== null) fallbacks[k] = m[1]!;
         }
       }
@@ -1128,27 +1117,14 @@ describe("the jailed agents never hold the job token", () => {
   const REMOVAL = "Remove the persisted git credential before the jailed agents";
   const FETCH = "Fetch the PR head";
   const SECRET = "AUTHORIZATION: basic c2VjcmV0";
-  const stepOf = (
-    workflowPath: string,
-    stepName: string,
-  ): { readonly if?: unknown; readonly env?: Record<string, unknown>; readonly run?: unknown } => {
-    const doc = parseYaml(readRepoFile(workflowPath)) as {
-      jobs: Record<string, { steps?: readonly { name?: unknown }[] }>;
-    };
-    const found = Object.values(doc.jobs)
-      .flatMap((job) => job.steps ?? [])
-      .filter((step) => step.name === stepName);
-    expect(found, `${workflowPath} → ${stepName}`).toHaveLength(1);
-    return found[0] as { readonly if?: unknown; readonly env?: Record<string, unknown> };
-  };
   const scriptOf = (stepName: string): string =>
-    String(stepOf(".github/workflows/review-reusable.yaml", stepName).run);
+    String(stepNamed(".github/workflows/review-reusable.yaml", stepName).run);
 
   it.each([REMOVAL, FETCH])(
     "%s carries the same script, condition, and env between review-reusable.yaml and the example",
     (stepName) => {
-      const reusable = stepOf(".github/workflows/review-reusable.yaml", stepName);
-      const example = stepOf("examples/workflows/review.yaml", stepName);
+      const reusable = stepNamed(".github/workflows/review-reusable.yaml", stepName);
+      const example = stepNamed("examples/workflows/review.yaml", stepName);
       expect(example.run).toBe(reusable.run);
       expect(example.if).toBe(reusable.if);
       // HEAD_SHA is the one deliberate difference: an input there, the triggering run here.
@@ -1470,15 +1446,12 @@ describe("the maintainer roles — one definition for every gate that trusts the
 });
 
 describe("the on-comment ack — every request the gate saw gets an answer", () => {
-  type OnCommentJob = { if?: string; needs?: unknown; "continue-on-error"?: unknown };
-  const job = (name: string): OnCommentJob => {
-    const found = (
-      parseYaml(readRepoFile(".github/workflows/review-on-comment-reusable.yaml")) as {
-        jobs: Record<string, OnCommentJob>;
-      }
-    ).jobs[name];
+  const job = (name: string): Job => {
+    const found = workflowAt(WORKFLOWS, ".github/workflows/review-on-comment-reusable.yaml").jobs[
+      name
+    ];
     expect(found, `review-on-comment-reusable.yaml → ${name}`).toBeDefined();
-    return found ?? {};
+    return found!;
   };
 
   it("settles a gate that did not succeed, whatever ended it, beside one that said should_run", () => {

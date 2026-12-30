@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse as parseYaml } from "yaml";
 import {
   allWorkflows,
   asPermissionSet,
@@ -11,6 +10,9 @@ import {
   repoRoot,
   WORKFLOW_DIRECTORIES,
   WORKFLOW_EXTENSIONS,
+  workflowOf,
+  type Job,
+  type Step,
 } from "./test-util.js";
 import { readPackageVersion } from "./index.js";
 
@@ -122,26 +124,6 @@ const HARDEN_RUNNER = {
   release: "v2.24.1",
 } as const;
 const PINNED_USE = `uses: step-security/harden-runner@${HARDEN_RUNNER.digest} # ${HARDEN_RUNNER.release}`;
-
-type Step = {
-  id?: unknown;
-  name?: string;
-  uses?: string;
-  if?: unknown;
-  "continue-on-error"?: unknown;
-  with?: Record<string, unknown>;
-  run?: string;
-};
-type Job = {
-  uses?: unknown;
-  permissions?: unknown;
-  "runs-on"?: unknown;
-  "timeout-minutes"?: unknown;
-  steps?: readonly Step[];
-};
-type Workflow = { on?: unknown; permissions?: unknown; jobs: Record<string, Job> };
-
-const workflowOf = (path: string): Workflow => parseYaml(readRepoFile(path)) as Workflow;
 
 describe("harden-runner pins", () => {
   const unpinnedUses = (text: string): readonly string[] =>
@@ -342,7 +324,7 @@ describe("harden-runner pins", () => {
   // A write-token job that hangs holds its token until GitHub's 360-minute cap unless it bounds itself;
   // every one is quick (an install, a lock, a few API calls), so raising the bound is a reviewed change.
   const WRITE_JOB_MAX_MINUTES = 10;
-  const timeoutProblem = (job: Job): string | null =>
+  const timeoutProblem = (job: Pick<Job, "timeout-minutes">): string | null =>
     Number.isInteger(job["timeout-minutes"]) &&
     (job["timeout-minutes"] as number) >= 1 &&
     (job["timeout-minutes"] as number) <= WRITE_JOB_MAX_MINUTES
@@ -384,7 +366,7 @@ describe("harden-runner pins", () => {
         .flatMap((path) =>
           Object.entries(workflowOf(path).jobs).map(([name, job]) => ({
             job: `${path} → ${name}`,
-            hardenRunner: (job.steps ?? [])
+            hardenRunner: job.steps
               .filter(isLock)
               .map((step) => ({ skippable: isSkippable(step), with: step.with })),
           })),
@@ -397,11 +379,14 @@ describe("harden-runner pins", () => {
     );
   });
 
+  const ANNOUNCE_STEPS =
+    workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]?.steps ?? [];
+  const CANONICAL_CANARY = canaryCommands(ANNOUNCE_STEPS.find(isCanary) ?? {});
+
   const keysOutside = (allowed: readonly string[], value: object = {}): readonly string[] =>
     Object.keys(value).filter((key) => !allowed.includes(key));
 
-  const lockProblem = (name: string, job: Job, canonicalCanary: string): string | null => {
-    const steps = job.steps ?? [];
+  const lockProblem = (name: string, { steps }: Job): string | null => {
     const lock = steps.findIndex(isLock);
     const locks = steps.filter(isLock);
     if (locks.map((step) => String(step.with?.["egress-policy"])).join() !== "block")
@@ -423,11 +408,11 @@ describe("harden-runner pins", () => {
     if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 2))))
       return "a step up to the canary names a token or a secret";
     if (isSkippable(canary)) return "the canary can be skipped";
-    if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
+    if (canaryCommands(canary) !== CANONICAL_CANARY) return "the canary differs from announce's";
     const gitHubProbe = {
       name: GITHUB_PROBE,
       env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
-      run: announceSteps().find((step) => step.name === GITHUB_PROBE)?.run,
+      run: ANNOUNCE_STEPS.find((step) => step.name === GITHUB_PROBE)?.run,
     };
     if (!isDeepStrictEqual(steps[lock + 2], gitHubProbe))
       return "no GitHub probe like announce's directly after the canary";
@@ -444,11 +429,9 @@ describe("harden-runner pins", () => {
   };
 
   it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary and GitHub probe directly after the lock, and bounds its run time", () => {
-    const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"];
-    const canonicalCanary = canaryCommands((announce?.steps ?? []).find(isCanary) ?? {});
-    expect(canonicalCanary).toContain("https://example.com");
-    expect(canonicalCanary).toContain("https://example.org");
-    expect(canonicalCanary).toContain("exit 1");
+    expect(CANONICAL_CANARY).toContain("https://example.com");
+    expect(CANONICAL_CANARY).toContain("https://example.org");
+    expect(CANONICAL_CANARY).toContain("exit 1");
     const jobs = reviewWorkflows().flatMap((path) => {
       const workflow = workflowOf(path);
       return Object.entries(workflow.jobs).flatMap(([name, job]) => {
@@ -480,7 +463,7 @@ describe("harden-runner pins", () => {
               {
                 job: at,
                 problem:
-                  [lockProblem(name, job, canonicalCanary), timeoutProblem(job)]
+                  [lockProblem(name, job), timeoutProblem(job)]
                     .filter((problem): problem is string => problem !== null)
                     .join("; ") || null,
               },
@@ -501,53 +484,52 @@ describe("harden-runner pins", () => {
     expect(jobs.filter((entry) => entry.problem !== null)).toEqual([]);
   });
 
-  const announceSteps = (): readonly Step[] =>
-    workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]?.steps ?? [];
-  const problemWith = (steps: readonly Step[]): string | null =>
-    lockProblem("announce", { steps }, canaryCommands(announceSteps().find(isCanary) ?? {}));
+  const problemWith = (steps: readonly Step[]): string | null => lockProblem("announce", { steps });
 
   it("names what a lock, its canary or its GitHub probe may not have", () => {
-    const steps = announceSteps();
     const changing = (isChanged: (step: Step) => boolean, extra: object): readonly Step[] =>
-      steps.map((step) => (isChanged(step) ? { ...step, ...extra } : step));
-    expect(problemWith(steps)).toBeNull();
+      ANNOUNCE_STEPS.map((step) => (isChanged(step) ? { ...step, ...extra } : step));
+    expect(problemWith(ANNOUNCE_STEPS)).toBeNull();
     expect(
-      problemWith(changing(isLock, { env: {}, with: { ...steps.find(isLock)?.with, policy: "" } })),
+      problemWith(
+        changing(isLock, { env: {}, with: { ...ANNOUNCE_STEPS.find(isLock)?.with, policy: "" } }),
+      ),
     ).toBe("the lock also sets env, policy");
     expect(problemWith(changing(isCanary, { env: {}, shell: "sh" }))).toBe(
       "the canary also sets env, shell",
     );
-    expect(problemWith(steps.toSpliced(steps.findIndex(isCanary), 0, { run: "true" }))).toBe(
-      "no canary directly after the lock",
-    );
-    const probe = steps.findIndex((step) => step.name === GITHUB_PROBE);
+    expect(
+      problemWith(ANNOUNCE_STEPS.toSpliced(ANNOUNCE_STEPS.findIndex(isCanary), 0, { run: "true" })),
+    ).toBe("no canary directly after the lock");
+    const probe = ANNOUNCE_STEPS.findIndex((step) => step.name === GITHUB_PROBE);
     expect(
       [
-        steps.toSpliced(probe, 1),
-        steps.toSpliced(probe, 0, { run: "true" }),
+        ANNOUNCE_STEPS.toSpliced(probe, 1),
+        ANNOUNCE_STEPS.toSpliced(probe, 0, { run: "true" }),
         ...[{ if: "always()" }, { env: { GH_HOST: "x" } }, { run: "true" }].map((extra) =>
-          changing((step) => step === steps[probe], extra),
+          changing((step) => step === ANNOUNCE_STEPS[probe], extra),
         ),
       ].map(problemWith),
     ).toEqual(Array(5).fill("no GitHub probe like announce's directly after the canary"));
     expect(
       [
-        [{ run: "echo ${{ github.token }}" }, ...steps],
-        [{ run: "echo ${{ secrets.PASSWORD }}" }, ...steps],
+        [{ run: "echo ${{ github.token }}" }, ...ANNOUNCE_STEPS],
+        [{ run: "echo ${{ secrets.PASSWORD }}" }, ...ANNOUNCE_STEPS],
         changing(isLock, { name: "${{ github.token }}" }),
         changing(isCanary, { run: "echo ${{ github.token }}" }),
       ].map(problemWith),
     ).toEqual(Array(4).fill("a step up to the canary names a token or a secret"));
     const openLock = changing(isLock, { with: { "egress-policy": "block" } });
-    expect(lockProblem("new-job", { steps: openLock }, "")).toContain("EXPECTED_HOSTS");
+    expect(lockProblem("new-job", { steps: openLock })).toContain("EXPECTED_HOSTS");
   });
 
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {
-    const steps = announceSteps();
-    expect(problemWith(steps)).toBeNull();
-    expect(problemWith([...steps, { name: "Later", if: "failure()" }])).toContain("Later");
+    expect(problemWith(ANNOUNCE_STEPS)).toBeNull();
+    expect(problemWith([...ANNOUNCE_STEPS, { name: "Later", if: "failure()" }])).toContain("Later");
     expect(
-      problemWith(steps.map((step) => (isCanary(step) ? { ...step, id: undefined } : step))),
+      problemWith(
+        ANNOUNCE_STEPS.map((step) => (isCanary(step) ? { ...step, id: undefined } : step)),
+      ),
     ).toContain("steps.canary");
   });
 
@@ -558,7 +540,7 @@ describe("harden-runner pins", () => {
         if (announce === undefined) return [];
         const opensCheckRun = (step: Step): boolean =>
           step.run?.includes("code-review check-run in_progress") === true;
-        return [`${path}: ${String(announce.steps?.find(opensCheckRun)?.if)}`];
+        return [`${path}: ${String(announce.steps.find(opensCheckRun)?.if)}`];
       }),
     ).toEqual([
       ".github/workflows/review-reusable.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
@@ -576,7 +558,7 @@ describe("the jailed review's runner", () => {
   // Known by what the step is or by what it does: a jail renamed or installed under another id is
   // still a jail.
   const setsUpTheJail = (job: Job): boolean =>
-    (job.steps ?? []).some(
+    job.steps.some(
       (step) => step.id === "jail" || step.run?.includes("@anthropic-ai/sandbox-runtime") === true,
     );
 

@@ -28,6 +28,7 @@ cat ../ci.json
 [ ! -f ../meanwhile ] || sh -e ../meanwhile >&2
 GH
 chmod +x bin/gh
+ln -s "$(uv python find --no-project '>=3.12')" bin/python3
 echo '${ciRuns("success")}' > ci.json
 printf 'What changed: no skip-checks: true. \\r\\n\\n#1 is fixed.\\n' > 'release notes.md'
 git config --global user.name Releaser && git config --global user.email releaser@example.com

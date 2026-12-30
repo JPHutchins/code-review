@@ -2564,7 +2564,11 @@ const incompleteBody = (
 // run it cannot name. The superseding run's own announce (or the commenter) replaces it.
 const cancelledBody = (headSha: string, runUrl: string, existingBody: string | undefined): string =>
   noticeBody(
-    `${DEFAULT_MARKER}\n\n↩️ **Code review superseded** for \`${headSha.slice(0, 7)}\` — this run was cancelled before completing, typically because a newer review run started on this branch. No action needed. [View the cancelled run](${runUrl}) for the record.`,
+    supersededLead(
+      headSha,
+      "this run was cancelled before completing, typically because a newer review run started on this branch",
+      `[View the cancelled run](${runUrl})`,
+    ),
     existingBody,
   );
 
@@ -2576,9 +2580,12 @@ const supersededBody = (
   existingBody: string | undefined,
 ): string =>
   noticeBody(
-    `${DEFAULT_MARKER}\n\n↩️ **Code review superseded** for \`${headSha.slice(0, 7)}\` — a newer review run took over. No action needed. [View this run](${runUrl}) for the record.`,
+    supersededLead(headSha, "a newer review run took over", `[View this run](${runUrl})`),
     existingBody,
   );
+
+const supersededLead = (headSha: string, reason: string, runLink: string): string =>
+  `${DEFAULT_MARKER}\n\n↩️ **Code review superseded** for \`${headSha.slice(0, 7)}\` — ${reason}. No action needed. ${runLink} for the record.`;
 
 export interface ReportIncompleteInput extends AnnounceInput {
   // Issue #139: this run was CANCELLED by a superseding run on the same branch — post the

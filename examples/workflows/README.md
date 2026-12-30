@@ -286,7 +286,8 @@ so it costs the gather step, not a full review.
    harden-runner in `block` mode with a fixed allowlist, and an egress **canary** proves on every run
    that the lock engaged — harden-runner before v2.21.0 could silently degrade `block` to audit
    ([harden-runner#675](https://github.com/step-security/harden-runner/issues/675)) — failing the job
-   closed if it can reach the open internet. The reusable's `egress_policy` input is a no-op kept for
+   closed if it can reach the open internet. It tries addresses as well as names, because a lock
+   that lost its firewall still blocks names. The reusable's `egress_policy` input is a no-op kept for
    compatibility.
 
 In the copy-paste file, model configuration is committed step `env` on the two claude-invoking steps —

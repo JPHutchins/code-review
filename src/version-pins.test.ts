@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readdirSync, statSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import {
   allWorkflows,
@@ -41,12 +42,13 @@ const pinnedRefsOf = (
       }));
     });
 
-const SKIP_DIRECTORIES = new Set([".git", "node_modules", "dist", ".camas", ".claude"]);
+const SKIP_DIRECTORIES = new Set([".git", "node_modules", "dist", ".camas"]);
+const AGENT_WORKTREES = "./.claude/worktrees";
 
 const walk = (directory: string): readonly string[] =>
   readdirSync(resolvePath(repoRoot, directory), { withFileTypes: true }).flatMap((entry) => {
-    if (SKIP_DIRECTORIES.has(entry.name)) return [];
     const relative = `${directory}/${entry.name}`;
+    if (SKIP_DIRECTORIES.has(entry.name) || relative === AGENT_WORKTREES) return [];
     if (entry.isDirectory()) return walk(relative);
     if (entry.isSymbolicLink()) {
       // A symlinked directory must be followed, not read as a file (EISDIR); a broken link skipped.
@@ -303,6 +305,7 @@ describe("harden-runner pins", () => {
   const isLock = (step: Step): boolean =>
     step.uses?.toLowerCase().startsWith("step-security/harden-runner@") === true;
   const isCanary = (step: Step): boolean => (step.name ?? "").startsWith("Egress canary");
+  const GITHUB_PROBE = "Verify the GitHub API is reachable through the lock";
   // The canary's commands, without its comments, which differ by job.
   const canaryCommands = (step: Step): string =>
     (step.run ?? "")
@@ -404,21 +407,30 @@ describe("harden-runner pins", () => {
     if (locks.map((step) => String(step.with?.["egress-policy"])).join() !== "block")
       return "not exactly one block-mode lock";
     if (isSkippable(locks[0] ?? {})) return "the lock can be skipped";
-    if (hostsOf(locks[0] ?? {}).join() !== (EXPECTED_HOSTS[name] ?? []).join())
-      return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${(EXPECTED_HOSTS[name] ?? ["(no entry)"]).join(" ")}`;
+    const expectedHosts = EXPECTED_HOSTS[name];
+    if (expectedHosts === undefined) return "EXPECTED_HOSTS has no entry for this job";
+    if (hostsOf(locks[0] ?? {}).join() !== expectedHosts.join())
+      return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${expectedHosts.join(" ")}`;
     const lockExtras = [
       ...keysOutside(["name", "uses", "with", "if", "continue-on-error"], locks[0]),
       ...keysOutside(["egress-policy", "allowed-endpoints"], locks[0]?.with),
     ];
     if (lockExtras.length > 0) return `the lock also sets ${lockExtras.join(", ")}`;
-    if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 1))))
-      return "a step before the canary names a token or a secret";
     const canary = steps[lock + 1];
     if (canary === undefined || !isCanary(canary)) return "no canary directly after the lock";
     const canaryExtras = keysOutside(["id", "name", "run", "if", "continue-on-error"], canary);
     if (canaryExtras.length > 0) return `the canary also sets ${canaryExtras.join(", ")}`;
+    if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 2))))
+      return "a step up to the canary names a token or a secret";
     if (isSkippable(canary)) return "the canary can be skipped";
     if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
+    const gitHubProbe = {
+      name: GITHUB_PROBE,
+      env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+      run: announceSteps().find((step) => step.name === GITHUB_PROBE)?.run,
+    };
+    if (!isDeepStrictEqual(steps[lock + 2], gitHubProbe))
+      return "no GitHub probe like announce's directly after the canary";
     const unverified = steps
       .slice(lock + 1)
       .filter((step) => step !== canary && stillNeedsCanaryGate(step));
@@ -431,7 +443,7 @@ describe("harden-runner pins", () => {
       : null;
   };
 
-  it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary directly after the lock, and bounds its run time", () => {
+  it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary and GitHub probe directly after the lock, and bounds its run time", () => {
     const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"];
     const canonicalCanary = canaryCommands((announce?.steps ?? []).find(isCanary) ?? {});
     expect(canonicalCanary).toContain("https://example.com");
@@ -494,7 +506,7 @@ describe("harden-runner pins", () => {
   const problemWith = (steps: readonly Step[]): string | null =>
     lockProblem("announce", { steps }, canaryCommands(announceSteps().find(isCanary) ?? {}));
 
-  it("names what a lock or its canary may not have", () => {
+  it("names what a lock, its canary or its GitHub probe may not have", () => {
     const steps = announceSteps();
     const changing = (isChanged: (step: Step) => boolean, extra: object): readonly Step[] =>
       steps.map((step) => (isChanged(step) ? { ...step, ...extra } : step));
@@ -508,13 +520,26 @@ describe("harden-runner pins", () => {
     expect(problemWith(steps.toSpliced(steps.findIndex(isCanary), 0, { run: "true" }))).toBe(
       "no canary directly after the lock",
     );
+    const probe = steps.findIndex((step) => step.name === GITHUB_PROBE);
+    expect(
+      [
+        steps.toSpliced(probe, 1),
+        steps.toSpliced(probe, 0, { run: "true" }),
+        ...[{ if: "always()" }, { env: { GH_HOST: "x" } }, { run: "true" }].map((extra) =>
+          changing((step) => step === steps[probe], extra),
+        ),
+      ].map(problemWith),
+    ).toEqual(Array(5).fill("no GitHub probe like announce's directly after the canary"));
     expect(
       [
         [{ run: "echo ${{ github.token }}" }, ...steps],
         [{ run: "echo ${{ secrets.PASSWORD }}" }, ...steps],
         changing(isLock, { name: "${{ github.token }}" }),
+        changing(isCanary, { run: "echo ${{ github.token }}" }),
       ].map(problemWith),
-    ).toEqual(Array(3).fill("a step before the canary names a token or a secret"));
+    ).toEqual(Array(4).fill("a step up to the canary names a token or a secret"));
+    const openLock = changing(isLock, { with: { "egress-policy": "block" } });
+    expect(lockProblem("new-job", { steps: openLock }, "")).toContain("EXPECTED_HOSTS");
   });
 
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {

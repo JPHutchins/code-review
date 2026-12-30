@@ -291,8 +291,9 @@ jobs:
         run: npm install -g "@jphutchins/code-review@${CODE_REVIEW_VERSION}"
 
       # Holds the write token, so lock egress like the comment job (it runs no untrusted PR code, but
-      # a write-token job must never run unenforced). Fixed host set: npm registry + the GitHub API;
-      # harden-runner admits the endpoints the runner itself needs on its own.
+      # a write-token job must never run unenforced). Fixed host set: npm registry + GitHub, its API
+      # and its artifact hosts; harden-runner admits GitHub's own hosts and the endpoints the runner
+      # itself needs on its own.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -306,18 +307,32 @@ jobs:
 
       # Same fail-closed backstop as the commenter (harden-runner before v2.21.0 silently
       # downgraded block to audit — step-security/harden-runner#675); this job holds the write
-      # token and always blocks.
+      # token and always blocks. It tries addresses as well as names: a lock that lost its firewall
+      # still blocks names.
       - name: Egress canary — verify the lock engaged
         id: canary
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
+
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
 
       # Deterministic (no shell interpolation of untrusted data); resolves the PR from the trusted
       # head SHA and upserts the placeholder, preserving any prior sticky's re-review markers.
@@ -1571,10 +1586,10 @@ jobs:
         run: npm install -g "@jphutchins/code-review@${CODE_REVIEW_VERSION}"
 
       # Egress is armed at job start (harden-runner Pre step), so this must allow the npm registry
-      # for the commenter install above, plus the GitHub API + blob host for artifact download.
-      # Always block here: the commenter's host set is fixed (harden-runner admits the endpoints the
-      # runner itself needs on its own), and this job holds the write token. It must never run
-      # unenforced, so it ignores inputs.egress_policy.
+      # for the commenter install above, plus GitHub, its API and its artifact hosts for the
+      # download. Always block here: the commenter's host set is fixed (harden-runner admits GitHub's
+      # own hosts and the endpoints the runner itself needs on its own), and this job holds the write
+      # token. It must never run unenforced, so it ignores inputs.egress_policy.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -1588,22 +1603,36 @@ jobs:
 
       # Same fail-closed backstop as announce and finalize (harden-runner before v2.21.0 silently
       # downgraded block to audit — step-security/harden-runner#675),
-      # unconditional here because this job always blocks.
+      # unconditional here because this job always blocks. It tries addresses as well as names: a lock
+      # that lost its firewall still blocks names.
+      # --max-time is deliberately generous: the canary must fail CLOSED, so it has to give an
+      # actually-open egress enough time to connect — a short timeout could expire on a slow but
+      # OPEN link and wrongly pass a job that has open egress. -sS keeps the progress meter off
+      # while still surfacing connection errors on stderr for debugging.
       - name: Egress canary — verify the lock engaged
         id: canary
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          # --max-time is deliberately generous: the canary must fail CLOSED, so it has to give an
-          # actually-open egress enough time to connect — a short timeout could expire on a slow but
-          # OPEN link and wrongly pass a job that has open egress. -sS keeps the progress meter off
-          # while still surfacing connection errors on stderr for debugging.
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
+
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
 
       - name: Post the review
         id: post
@@ -1856,8 +1885,9 @@ jobs:
         run: npm install -g "@jphutchins/code-review@${CODE_REVIEW_VERSION}"
 
       # Holds the write token, so lock egress like announce/comment (it runs no untrusted PR code, but
-      # a write-token job must never run unenforced). Fixed host set: npm registry + the GitHub API;
-      # harden-runner admits the endpoints the runner itself needs on its own.
+      # a write-token job must never run unenforced). Fixed host set: npm registry + GitHub, its API
+      # and its artifact hosts; harden-runner admits GitHub's own hosts and the endpoints the runner
+      # itself needs on its own.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -1873,12 +1903,25 @@ jobs:
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
+
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
 
       - name: Finalize the check-run and attribute the outcome
         env:

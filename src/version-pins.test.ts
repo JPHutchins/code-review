@@ -40,7 +40,7 @@ const pinnedRefsOf = (
       }));
     });
 
-const SKIP_DIRECTORIES = new Set([".git", "node_modules", "dist", ".camas"]);
+const SKIP_DIRECTORIES = new Set([".git", "node_modules", "dist", ".camas", ".claude"]);
 
 const walk = (directory: string): readonly string[] =>
   readdirSync(resolvePath(repoRoot, directory), { withFileTypes: true }).flatMap((entry) => {
@@ -69,7 +69,7 @@ const pinSurfaces = (): readonly string[] =>
 
 describe("copy-paste version pins (#207)", () => {
   // The guard's boundary: pins must equal package.json — the version about to be published — so
-  // the check runs at the release commit, before the tag exists. That ordering is deliberate: a
+  // the check runs before the release commit and the tag exist. That ordering is deliberate: a
   // miss must fail before a tag is pushed. release.yaml's tag guard then enforces the pushed tag
   // carries that same version, and tag + npm publish ride the same push.
   const expected = readPackageVersion();

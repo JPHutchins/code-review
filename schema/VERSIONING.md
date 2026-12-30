@@ -138,7 +138,9 @@ So a map key MUST NOT reach the default branch before the CLI that parses it:
 1. Merge the codec, schema, and tests on their own — safe in any order, since a newer CLI reads
    every older map.
 2. Put the **data** change in the release commit itself, beside the `CODE_REVIEW_VERSION` bump, so
-   the map and the CLI that understands it land in the same commit and the same tag.
+   the map and the CLI that understands it land in the same commit and the same tag. `camas release`
+   refuses a changed checkout, so make this release by hand, from the steps that `release` composes
+   in [`tasks.py`](../tasks.py), with the data change right after `check`.
 3. Only then roll consumers — pin and map together, one commit each (a consumer's map is copied
    from the tag).
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Derive every version-bearing surface from one version (argv[1]) — the mechanical half of a
 release. The drift guard (src/version-pins.test.ts) is the backstop: a surface this script misses
-fails the release commit's CI with the path named, so this list needs no mirroring.
+fails the release's `ci` step with the path named, so this list needs no mirroring.
 
-Run as `camas bump_version -- <new-version>` (or `python3 scripts/bump_version.py <new-version>`),
-then `camas build` and `camas capture_help` before committing the release.
+`camas release` runs it. To run it alone: `camas bump_version -- <new-version>` (or
+`python3 scripts/bump_version.py <new-version>`), then `camas build` and `camas capture_help`.
 """
 
 import json

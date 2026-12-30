@@ -694,6 +694,31 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
     ]);
   });
 
+  it("the setup logs the runner's environment and OS, and says so when it knows neither", () => {
+    const line = linesOf(copies[0], JAIL).find((candidate) => candidate.includes("on ${ImageOS"));
+    const osRelease = join(scratch(), "os-release");
+    const logged = (env: Record<string, string>): string =>
+      execFileSync(
+        "bash",
+        [
+          "--noprofile",
+          "--norc",
+          "-euo",
+          "pipefail",
+          "-c",
+          `bwrap() { echo bwrap; }\n${line?.replace("/etc/os-release", osRelease) ?? ""}`,
+        ],
+        { env: { PATH: process.env["PATH"], ...env }, encoding: "utf-8" },
+      );
+    expect(logged({})).toContain(
+      "on an unknown image, PRETTY_NAME=unknown, RUNNER_ENVIRONMENT=unset,",
+    );
+    writeFileSync(osRelease, 'NAME="Other"\nPRETTY_NAME="Some Linux 1"\n');
+    expect(logged({ RUNNER_ENVIRONMENT: "self-hosted" })).toContain(
+      'on an unknown image, PRETTY_NAME="Some Linux 1", RUNNER_ENVIRONMENT=self-hosted,',
+    );
+  });
+
   it("asks for the open jail only for a project with a dev shell, a daemon and a nix CLI", () => {
     const gate = between(linesOf(copies[0], JAIL), "SOCKET_ARGS=()", "fi").join("\n");
     for (const condition of [

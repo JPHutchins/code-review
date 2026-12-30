@@ -14,7 +14,8 @@ gets the fast "mechanic" that proposes minimal fixes from the failing-job logs.
   the failing jobs' on a failure, the jobs that ran on a pass, from the attempt that triggered the review),
   then it runs the two-phase gate: (1) a data-only security triage of the diff → `{safe, reasons}`,
   fail-closed; (2) if safe, the agentic review runs and its output is mapped onto the spec envelope
-  with `code-review adapt`.
+  with `code-review adapt`. It refuses a runner that GitHub does not host, and its jail does not
+  start on every image, so a copy keeps the `runs-on` label that the file comes with.
 - **`announce` job** — holds the write token, runs **no agent and no PR code**; `code-review announce`
   posts an in-progress placeholder sticky the moment the review starts (a `workflow_run` review runs
   from the default branch and is otherwise invisible on the PR), preserving any prior sticky's embedded
@@ -162,11 +163,13 @@ toolchain or cache action:
   Only a host the jailed agents themselves must reach goes in `extra_endpoints`.
 
 Both hooks run on the review job's own runner. The reusable workflow pins that runner's label, one
-whose image GitHub hosts, and a caller cannot set a called workflow's `runs-on`. A self-hosted runner
-carrying that label would serve the job on a persistent machine, while the job assumes a throwaway
-GitHub-hosted runner (its agents run with bypassed permissions on the runner's filesystem). That label
-may differ from your CI's, so a failure that reproduces only on your CI's image cannot be reproduced
-there. GitHub updates the image under a label in place; a code-review release may change the label.
+whose image GitHub hosts, and a caller cannot set a called workflow's `runs-on`. The job runs only on a
+GitHub-hosted runner, since its agents run with bypassed permissions on a filesystem that has to be
+thrown away afterwards. On any other runner, such as a self-hosted one carrying that label, its first
+step fails and no later step runs. That includes the ephemeral runners of other providers, which
+register as self-hosted. The label may differ from your CI's, so a failure that reproduces only on your
+CI's image cannot be reproduced there. GitHub updates the image under a label in place; a code-review
+release may change the label.
 
 Name the image's interpreter, not a version (`UV_PYTHON_DOWNLOADS=never uv sync --python python3`), so
 an image update cannot strand the install by moving the interpreter out from under a pinned version.

@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { parse as parseYaml } from "yaml";
-import { readRepoFile } from "./test-util.js";
+import { workflowOf } from "./test-util.js";
 
 // Every command that the scripts name, and an empty PATH, so that none reaches the network or waits.
 const STUBS = `
@@ -12,11 +11,7 @@ timeout() { shift; "$@"; }
 sleep() { echo "sleep $1" >&2; }
 `;
 
-const { steps } = (
-  parseYaml(readRepoFile(".github/workflows/review-reusable.yaml")) as {
-    jobs: { announce: { steps: readonly { name?: string; run?: string }[] } };
-  }
-).jobs.announce;
+const { steps } = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]!;
 
 const runStep = (name: string, env: Readonly<Record<string, string>>) => {
   const script = steps.find((step) => step.name?.startsWith(name))?.run ?? "exit 99";

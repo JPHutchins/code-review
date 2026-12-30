@@ -1466,7 +1466,7 @@ describe("renderOutputs", () => {
     expect(renderOutputs({ kind: "skip" })).toBe("skip=true\n");
   });
 
-  it("renders pr, conclusion, diff_size, stacked, base_sha, staged_job_logs, failing_jobs for the gathered case", () => {
+  it("renders skip=false and every gathered output for the gathered case", () => {
     expect(
       renderOutputs({
         kind: "gathered",
@@ -1482,7 +1482,7 @@ describe("renderOutputs", () => {
         triageWallSec: 300,
       }),
     ).toBe(
-      "pr=42\nconclusion=success\ndiff_size=1234\nstacked=false\nbase_sha=abc1234\nstaged_job_logs=0\nfailing_jobs=0\nci_jobs_passed=15\nci_jobs_ran=15\nlinked_issues=true\ntriage_wall=300s\n",
+      "skip=false\npr=42\nconclusion=success\ndiff_size=1234\nstacked=false\nbase_sha=abc1234\nstaged_job_logs=0\nfailing_jobs=0\nci_jobs_passed=15\nci_jobs_ran=15\nlinked_issues=true\ntriage_wall=300s\n",
     );
   });
 });

@@ -636,24 +636,25 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
   ] as const;
   const opening = (path: string): readonly string[] =>
     between(linesOf(path, JAIL), "NIX_DEVSHELL=false", 'echo "nix_devshell=$NIX_DEVSHELL"');
-  // The jail step is mirrored whole up to `code-review sandbox-config`, whose arguments are where the
-  // copies' inputs differ. Untrimmed, so the shell's structure (what sits inside each `if`) is compared;
-  // without comment lines, whose prose may differ.
-  const sharedSetup = (step: Step): readonly string[] => {
-    const lines = (step.run ?? "").split("\n").filter((line) => !line.trimStart().startsWith("#"));
-    const end = lines.findIndex((line) => line.startsWith("code-review sandbox-config"));
-    expect(end, step.name).toBeGreaterThan(0);
-    return lines.slice(0, end);
-  };
+  // Untrimmed, so the shell's structure (what sits inside each `if`) is compared; without comment
+  // lines, whose prose may differ.
+  const commandsOf = (step: Step): readonly string[] =>
+    (step.run ?? "").split("\n").filter((line) => !line.trimStart().startsWith("#"));
 
-  it("both copies carry the same jail setup up to its allowlist, opening, canary, token search and store release", () => {
+  it("both copies carry the same jail setup, canary, token search and store release", () => {
     const [reusable, example] = copies;
-    expect(sharedSetup(stepNamed(example, JAIL))).toEqual(sharedSetup(stepNamed(reusable, JAIL)));
+    expect(commandsOf(stepNamed(example, JAIL))).toEqual(commandsOf(stepNamed(reusable, JAIL)));
     for (const path of copies) {
       expect(linesOf(path, JAIL)).toContain(
         "timeout 30s bwrap --unshare-net --unshare-user --bind / / -- /bin/sh -c 'exit 0' \\",
       );
-      expect(linesOf(path, JAIL)).toContain("--strict-host \\");
+      for (const argument of [
+        '--extra "$EXTRA_ENDPOINTS"',
+        '--known-model-host "$KNOWN_MODEL_HOSTS"',
+        "--strict-host",
+      ]) {
+        expect(linesOf(path, JAIL)).toContain(`${argument} \\`);
+      }
       expect(stepNamed(path, JAIL).env?.["JOB_TOKEN"]).toBe("${{ github.token }}");
       // sudo logs its command line where the runner user can read it: the token never rides in it.
       const sudoCommands = linesOf(path, JAIL)
@@ -668,6 +669,29 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
     for (const name of [CANARY, TOKEN, RELEASE]) {
       expect(stepNamed(example, name), name).toEqual(stepNamed(reusable, name));
     }
+  });
+
+  it("the jail's hosts come from the reusable's inputs and from the examples' variables", () => {
+    const [reusable, example] = copies;
+    expect(stepNamed(reusable, JAIL).env).toMatchObject({
+      API_BASE_URL: "${{ inputs.api_base_url }}",
+      EXTRA_ENDPOINTS: "${{ inputs.extra_endpoints }}",
+      KNOWN_MODEL_HOSTS: "${{ inputs.known_model_hosts }}",
+    });
+    expect(stepNamed(example, JAIL).env).toMatchObject({
+      API_BASE_URL: "${{ vars.API_BASE_URL }}",
+      EXTRA_ENDPOINTS: "${{ vars.EXTRA_ENDPOINTS }}",
+      KNOWN_MODEL_HOSTS: "${{ vars.KNOWN_MODEL_HOSTS }}",
+    });
+    const onComment = parseYaml(readRepoFile("examples/workflows/review-on-comment.yaml")) as {
+      jobs: Record<string, { with?: Record<string, unknown> }>;
+    };
+    expect(Object.values(onComment.jobs).map((job) => job.with)).toEqual([
+      expect.objectContaining({
+        extra_endpoints: "${{ vars.EXTRA_ENDPOINTS }}",
+        known_model_hosts: "${{ vars.KNOWN_MODEL_HOSTS }}",
+      }),
+    ]);
   });
 
   it("asks for the open jail only for a project with a dev shell, a daemon and a nix CLI", () => {

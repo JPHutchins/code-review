@@ -67,7 +67,7 @@ const egressNote = (agentAllowlist: readonly string[]): string =>
         .map((host) => `\`${host}\``)
         .join(
           ", ",
-        )}. Add any missing host to the agent's egress allowlist — the reusable workflow's \`extra_endpoints\` input, or a single-file workflow's \`--extra\` flag on \`sandbox-config\`.`;
+        )}. Add any missing host to the agent's egress allowlist — the reusable workflow's \`extra_endpoints\` input, or a single-file workflow's \`EXTRA_ENDPOINTS\` Actions variable (in an older copy that does not read it, the \`--extra\` flag on \`sandbox-config\`).`;
 
 // Blockquote every line so a multi-line reason stays quoted, not just its first line.
 const blockquote = (text: string): string => text.replaceAll("\n", "\n> ");

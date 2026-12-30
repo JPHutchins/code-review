@@ -73,8 +73,7 @@ in [templates/](templates/). See [docs/adapters.md](docs/adapters.md) for the ad
 4. Merge to your default branch first — `workflow_run` only fires from the default branch, so the
    introducing PR won't review itself — then open a test PR.
 5. Egress needs no discovery run: the review agents' network jail reaches only the model host and the
-   hosts you add with `--extra` on the `code-review sandbox-config` call, and the write-token jobs
-   always lock egress
+   hosts you add in the `EXTRA_ENDPOINTS` Actions variable, and the write-token jobs always lock egress
    ([SPEC Appendix A](SPEC.md#appendix-a--reference-realization-github-actions-non-normative)).
 6. Optional — add on-demand reviews too: copy
    [examples/workflows/review-on-comment.yaml](examples/workflows/review-on-comment.yaml) so a
@@ -89,9 +88,10 @@ efforts, the subagent model, and the tier aliases, right where each is consumed 
 PR-reviewed like the rest of the file (implementation detail the spec deliberately leaves to this
 repo — see [SPEC Appendix A](SPEC.md#appendix-a--reference-realization-github-actions-non-normative)).
 The backend endpoint is a per-repo **Actions variable** (`API_BASE_URL`, required, no default). The jail
-reaches only the host it names, and a model host outside the `anthropic.com` and `deepseek.com`
-subdomains must also be declared, in the `KNOWN_MODEL_HOSTS` variable (the on-comment example forwards
-it) or as an extra host, or the setup fails closed.
+reaches only the host it names and those you list in the `EXTRA_ENDPOINTS` variable, separated by
+spaces. A model host outside the `anthropic.com` and `deepseek.com` subdomains must also be declared,
+in the `KNOWN_MODEL_HOSTS` variable or in `EXTRA_ENDPOINTS`, or the setup fails closed. The on-comment
+example forwards both variables.
 
 ## Artifacts
 

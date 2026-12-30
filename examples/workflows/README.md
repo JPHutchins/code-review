@@ -278,8 +278,8 @@ so it costs the gather step, not a full review.
 4. `workflow_run` only fires from the **default branch** — merge first, then open a test PR. The
    introducing PR won't review itself. (Both paths.)
 5. Egress needs no discovery run. The review agents run in a network jail that reaches only the
-   model host (derived from `API_BASE_URL`) and the hosts you add (copy-paste: `--extra` on the
-   `code-review sandbox-config` call; reusable: `extra_endpoints`), and a jail canary proves on every
+   model host (derived from `API_BASE_URL`) and the hosts you add (copy-paste: the
+   `EXTRA_ENDPOINTS` variable; reusable: `extra_endpoints`), and a jail canary proves on every
    run that nothing else is reachable
    ([SPEC Appendix A](../../SPEC.md#appendix-a--reference-realization-github-actions-non-normative)).
    The write-token jobs (the on-comment gate and ack too, from v0.1.0-alpha.74) always run
@@ -295,9 +295,9 @@ models, efforts, the subagent model, and the tier aliases, scoped to where each 
 reusable workflow the same knobs are `with:` inputs. The backend endpoint is a per-repo **Actions
 variable** (`API_BASE_URL`, required, no default — an unset endpoint fails loudly instead of letting
 the CLI choose where the key gets sent), and it is safe as one because the jail reaches only the host
-it names, and the setup fails closed when that host is neither a built-in provider (a subdomain of
-`anthropic.com` or `deepseek.com`) nor one you declare (copy-paste: the `KNOWN_MODEL_HOSTS` variable; either reusable:
-`known_model_hosts`) or allow as an extra host.
+it names and the extra hosts you list. The setup fails closed when the model host is neither a built-in
+provider (a subdomain of `anthropic.com` or `deepseek.com`) nor one you declare (copy-paste: the
+`KNOWN_MODEL_HOSTS` variable; either reusable: `known_model_hosts`) or allow as an extra host.
 
 The approach was proven by a live review on
 [camas PR #17](https://github.com/JPHutchins/camas/pull/17#issuecomment-4859543691); see

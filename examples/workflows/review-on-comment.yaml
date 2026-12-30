@@ -53,10 +53,11 @@ jobs:
       model_full:      deepseek-v4-pro[1m]
       model_mechanic:  deepseek-v4-pro[1m]
       # Optional per-repo tuning, the inputs review-on-comment-reusable.yaml takes — e.g. install_command,
-      # extra_endpoints, the ceilings the comment overrides are clamped to (max_duration / max_usd),
+      # the ceilings the comment overrides are clamped to (max_duration / max_usd),
       # tier aliases.
       install_command: npm ci
       scope:            ${{ vars.SCOPE }}   # empty ⇒ the reviewer infers scope from the README (#139)
+      extra_endpoints: ${{ vars.EXTRA_ENDPOINTS }}   # more hosts the jailed agents may reach
       known_model_hosts: ${{ vars.KNOWN_MODEL_HOSTS }}   # a model host outside the built-in providers
     secrets:
       MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}

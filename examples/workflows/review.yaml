@@ -181,18 +181,19 @@ jobs:
 
       # The untrusted review agent (Phase 1 triage + Phase 2 review) runs inside a per-process network
       # namespace via Anthropic's sandbox-runtime (`srt`): bubblewrap --unshare-net gives the agent a
-      # loopback-only netns and a host-side proxy allows only the model host (derived from API_BASE_URL),
-      # denying all other egress. Unlike job-level egress-block, this never filters the
-      # RUNNER's own control-plane heartbeat (it stays in the root netns), so it cannot get the runner
-      # reclaimed mid-review — the confirmed cause of long reviews dying (block reclaimed ~48% of long
-      # jobs, every non-block control 0%). Only the agent's traffic is jailed; setup, checkout, and
-      # gather run unfiltered. The allowlist is HOSTNAME-based at an HTTP CONNECT proxy, so a
-      # rotating-CDN endpoint can't lose an IP-allowlist race.
+      # loopback-only netns and a host-side proxy allows only the model host (derived from API_BASE_URL)
+      # + the EXTRA_ENDPOINTS var's hosts, denying all other egress. Unlike job-level egress-block, this
+      # never filters the RUNNER's own control-plane heartbeat (it stays in the root netns), so it cannot
+      # get the runner reclaimed mid-review — the confirmed cause of long reviews dying (block reclaimed
+      # ~48% of long jobs, every non-block control 0%). Only the agent's traffic is jailed; setup,
+      # checkout, and gather run unfiltered. The allowlist is HOSTNAME-based at an HTTP CONNECT proxy, so
+      # a rotating-CDN endpoint can't lose an IP-allowlist race.
       - name: Set up the agent network jail (sandbox-runtime)
         id: jail
         env:
           JOB_TOKEN: ${{ github.token }}
           API_BASE_URL: ${{ vars.API_BASE_URL }}
+          EXTRA_ENDPOINTS: ${{ vars.EXTRA_ENDPOINTS }}
           KNOWN_MODEL_HOSTS: ${{ vars.KNOWN_MODEL_HOSTS }}
         run: |
           set -euo pipefail
@@ -244,15 +245,16 @@ jobs:
             SOCKET_ARGS=(--allow-unix-sockets)
           fi
 
-          # Allowlist is the type-safe CLI's job (SSOT): model host (from API_BASE_URL). Add
-          # your ecosystem's hosts (registries, a non-default model API) with a trailing
-          # --extra "host1 host2", e.g. --extra "pypi.org files.pythonhosted.org". --strict-host fails
+          # Allowlist is the type-safe CLI's job (SSOT): model host (from API_BASE_URL) +
+          # EXTRA_ENDPOINTS. Add your ecosystem's hosts (registries, a non-default model API) via the
+          # EXTRA_ENDPOINTS var, e.g. "pypi.org files.pythonhosted.org". --strict-host fails
           # the setup closed if the host derived from API_BASE_URL is not a built-in provider
           # (a subdomain of anthropic.com or deepseek.com) or one you declare via the
-          # KNOWN_MODEL_HOSTS var — the guard against a mistyped API_BASE_URL silently sending your
-          # key elsewhere.
+          # KNOWN_MODEL_HOSTS or EXTRA_ENDPOINTS var — the guard against a mistyped API_BASE_URL silently
+          # sending your key elsewhere.
           code-review sandbox-config \
             --api-base-url "$API_BASE_URL" \
+            --extra "$EXTRA_ENDPOINTS" \
             --known-model-host "$KNOWN_MODEL_HOSTS" \
             --strict-host \
             "${SOCKET_ARGS[@]}" \

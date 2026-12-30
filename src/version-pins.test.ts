@@ -42,12 +42,13 @@ const pinnedRefsOf = (
       }));
     });
 
-const SKIP_DIRECTORIES = new Set([".git", "node_modules", "dist", ".camas", ".claude"]);
+const SKIP_DIRECTORIES = new Set([".git", "node_modules", "dist", ".camas"]);
+const AGENT_WORKTREES = "./.claude/worktrees";
 
 const walk = (directory: string): readonly string[] =>
   readdirSync(resolvePath(repoRoot, directory), { withFileTypes: true }).flatMap((entry) => {
-    if (SKIP_DIRECTORIES.has(entry.name)) return [];
     const relative = `${directory}/${entry.name}`;
+    if (SKIP_DIRECTORIES.has(entry.name) || relative === AGENT_WORKTREES) return [];
     if (entry.isDirectory()) return walk(relative);
     if (entry.isSymbolicLink()) {
       // A symlinked directory must be followed, not read as a file (EISDIR); a broken link skipped.

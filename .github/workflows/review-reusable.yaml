@@ -127,7 +127,7 @@ on:
         required: false
         default: false
       install_command:
-        description: Shell command to install project deps so the agent can run project code — the CI-fix pass reproducing a failure and checking a fix as its budget allows, the full review probing a suspected bug. Empty ⇒ no shell install. Runs on the review job's runner label, whose image GitHub updates in place and whose label a code-review release may change, so name the image's interpreter (`--python python3`) rather than a version. A project whose `requires-python` that interpreter cannot satisfy lets uv download one (`UV_PYTHON_DOWNLOADS=automatic uv sync --managed-python --python 3.13`, with the project's `.python-version`, or else a version it allows, in place of 3.13), which overrides the project's uv settings for the install. A self-hosted runner carrying that label would serve the job too, but the job assumes a throwaway GitHub-hosted one. Trusted consumer config.
+        description: Shell command to install project deps so the agent can run project code — the CI-fix pass reproducing a failure and checking a fix as its budget allows, the full review probing a suspected bug. Empty ⇒ no shell install. Runs on the review job's runner label, whose image GitHub updates in place and whose label a code-review release may change, so name the image's interpreter (`--python python3`) rather than a version. A project whose `requires-python` that interpreter cannot satisfy lets uv download one (`UV_PYTHON_DOWNLOADS=automatic uv sync --managed-python --python 3.13`, with the project's `.python-version`, or else a version it allows, in place of 3.13), which overrides the project's uv settings for the install. The job refuses a runner that GitHub does not host. Trusted consumer config.
         type: string
         required: false
         default: ""
@@ -407,6 +407,12 @@ jobs:
       issues: read           # fetch prior review comments
 
     steps:
+      - name: Refuse a runner that GitHub does not host
+        id: hosted-runner
+        run: |
+          [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] \
+            || { echo "::error::the review runs only on a runner that GitHub hosts, and this one says '${RUNNER_ENVIRONMENT:-nothing}' — its agents run without permission prompts, on a machine that has to be thrown away afterwards. Take this job's label off your own runner, or, in your own copy of the workflow, put back the runs-on label that the workflow comes with"; exit 1; }
+
       # Trusted base — never the PR's code. fetch-depth: 0 so the base/head commits are
       # resolvable locally for the git-diff fallback below and for `git apply`.
       - uses: actions/checkout@v7
@@ -1406,7 +1412,7 @@ jobs:
       # A failed build the agent started leaves root-owned lock files in the store, which a store-cache
       # save in the setup's post-steps cannot read.
       - name: Release the Nix store for the setup's post-steps
-        if: ${{ always() }}
+        if: ${{ always() && steps.hosted-runner.outcome == 'success' }}
         run: |
           if [ -d /nix/store ]; then sudo find /nix/store -maxdepth 1 -name '*.lock' -user root -delete || true; fi
 
@@ -1415,7 +1421,7 @@ jobs:
       # always() so a skipped/failed Phase 2 still preserves the triage transcript; a copy miss must
       # never fail the job.
       - name: Capture session transcripts
-        if: ${{ always() && steps.gather.outputs.skip != 'true' }}
+        if: ${{ always() && steps.hosted-runner.outcome == 'success' && steps.gather.outputs.skip != 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/transcripts/review"
           cp -r "$HOME/.claude/projects/." "$RUNNER_TEMP/transcripts/review/" 2>/dev/null || true
@@ -1463,7 +1469,7 @@ jobs:
       # distinguishes result == 'cancelled') posts the informational superseded notice instead.
       - name: Assemble findings
         id: assemble
-        if: ${{ !cancelled() && steps.gather.outputs.skip != 'true' }}
+        if: ${{ !cancelled() && steps.hosted-runner.outcome == 'success' && steps.gather.outputs.skip != 'true' }}
         env:
           OUTCOME: ${{ steps.triage.outputs.outcome }}
           REASONS: ${{ steps.triage.outputs.reasons }}
@@ -1533,7 +1539,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         id: upload-findings
         # Not on cancellation: assemble is skipped there, so $FINDINGS_DIR holds nothing worth uploading.
-        if: ${{ !cancelled() && steps.gather.outputs.skip != 'true' }}
+        if: ${{ !cancelled() && steps.hosted-runner.outcome == 'success' && steps.gather.outputs.skip != 'true' }}
         with:
           name: code-review-findings
           path: ${{ env.FINDINGS_DIR || format('{0}/findings', runner.temp) }}
@@ -1546,7 +1552,7 @@ jobs:
       # blank its has_findings output, which would silently drop the comment for a completed review.
       - uses: actions/upload-artifact@v7
         continue-on-error: true
-        if: ${{ always() && steps.gather.outputs.skip != 'true' }}
+        if: ${{ always() && steps.hosted-runner.outcome == 'success' && steps.gather.outputs.skip != 'true' }}
         with:
           name: code-review-transcript
           path: ${{ runner.temp }}/transcripts
@@ -1852,7 +1858,7 @@ jobs:
   # cancelled with the review, so the guard would otherwise skip finalize and nothing settles the
   # review — run finalize for cancelled regardless of has_findings (issue #139).
   finalize:
-    needs: [review, comment]
+    needs: [announce, review, comment]
     if: >-
       ${{ always() &&
           inputs.trigger_event == 'pull_request' &&

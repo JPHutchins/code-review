@@ -161,18 +161,25 @@ toolchain or cache action:
   needs (`cache.nixos.org`, package registries, the Actions cache backend, …) need no allowlist entry.
   Only a host the jailed agents themselves must reach goes in `extra_endpoints`.
 
-Both hooks run on the review job's own runner, whose label the reusable workflow pins (a caller cannot
-set a called workflow's `runs-on`) to a GitHub-hosted image. A self-hosted runner carrying that label
-would serve the job on a persistent machine, while the job assumes a throwaway GitHub-hosted runner (its
-agents run with bypassed permissions on the runner's filesystem). That label may differ from your CI's,
-so a failure that reproduces only on your CI's image cannot be reproduced there. GitHub updates the
-image under a label in place; a code-review release may change the label. Name the image's interpreter,
-not a version (`UV_PYTHON_DOWNLOADS=never uv sync --python python3`), so an image update cannot strand
-the install by moving the interpreter out from under a pinned version. uv never downloads for an
-interpreter named that way, so a project whose `requires-python` the image's interpreter cannot satisfy
-requests a version that range allows and lets uv download it (`uv sync --python <version>`, without
-`UV_PYTHON_DOWNLOADS=never`, and with no `python-downloads = "never"` or
-`python-preference = "only-system"` in the project's uv settings).
+Both hooks run on the review job's own runner. The reusable workflow pins that runner's label, one
+whose image GitHub hosts, and a caller cannot set a called workflow's `runs-on`. A self-hosted runner
+carrying that label would serve the job on a persistent machine, while the job assumes a throwaway
+GitHub-hosted runner (its agents run with bypassed permissions on the runner's filesystem). That label
+may differ from your CI's, so a failure that reproduces only on your CI's image cannot be reproduced
+there. GitHub updates the image under a label in place; a code-review release may change the label.
+
+Name the image's interpreter, not a version (`UV_PYTHON_DOWNLOADS=never uv sync --python python3`), so
+an image update cannot strand the install by moving the interpreter out from under a pinned version.
+uv stops when the project's `requires-python` rules that interpreter out. Such a project lets uv
+download one instead, with a version that the project allows in place of 3.13 (the one in its
+`.python-version`, if it has that file):
+
+```sh
+UV_PYTHON_DOWNLOADS=automatic uv sync --managed-python --python 3.13
+```
+
+This overrides the project's own uv settings for the install. With `python-preference = "only-system"`,
+a later `uv run` still refuses that Python, while `.venv/bin/python` works.
 
 ## Comment / ChatOps trigger (on-demand reviews)
 
@@ -279,8 +286,8 @@ so it costs the gather step, not a full review.
 4. `workflow_run` only fires from the **default branch** — merge first, then open a test PR. The
    introducing PR won't review itself. (Both paths.)
 5. Egress needs no discovery run. The review agents run in a network jail that reaches only the
-   model host (derived from `API_BASE_URL`) and the hosts you add (copy-paste: `--extra` on the
-   `code-review sandbox-config` call; reusable: `extra_endpoints`), and a jail canary proves on every
+   model host (derived from `API_BASE_URL`) and the hosts you add (copy-paste: the
+   `EXTRA_ENDPOINTS` variable; reusable: `extra_endpoints`), and a jail canary proves on every
    run that nothing else is reachable
    ([SPEC Appendix A](../../SPEC.md#appendix-a--reference-realization-github-actions-non-normative)).
    The write-token jobs (the on-comment gate and ack too, from v0.1.0-alpha.74) always run
@@ -296,9 +303,9 @@ models, efforts, the subagent model, and the tier aliases, scoped to where each 
 reusable workflow the same knobs are `with:` inputs. The backend endpoint is a per-repo **Actions
 variable** (`API_BASE_URL`, required, no default — an unset endpoint fails loudly instead of letting
 the CLI choose where the key gets sent), and it is safe as one because the jail reaches only the host
-it names, and the setup fails closed when that host is neither a built-in provider (a subdomain of
-`anthropic.com` or `deepseek.com`) nor one you declare (copy-paste: the `KNOWN_MODEL_HOSTS` variable; either reusable:
-`known_model_hosts`) or allow as an extra host.
+it names and the extra hosts you list. The setup fails closed when the model host is neither a built-in
+provider (a subdomain of `anthropic.com` or `deepseek.com`) nor one you declare (copy-paste: the
+`KNOWN_MODEL_HOSTS` variable; either reusable: `known_model_hosts`) or allow as an extra host.
 
 The approach was proven by a live review on
 [camas PR #17](https://github.com/JPHutchins/camas/pull/17#issuecomment-4859543691); see

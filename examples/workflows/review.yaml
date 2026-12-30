@@ -125,6 +125,7 @@ jobs:
        github.event.workflow_run.conclusion == 'failure')
     # Not ubuntu-latest, which moves to a new image without notice: a 26.04 build it serves refuses
     # the nested user namespace the jail's seccomp helper creates, so the canary fails closed there.
+    # Temporary, until the jail runs on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # A newer CI run for the same PR branch cancels an in-flight review + its comment — bounds spend.
     concurrency:
@@ -176,23 +177,27 @@ jobs:
       # install command (this repo is npm-based; a Python project would `uv sync --python python3`,
       # etc.). It runs on this job's runner label, whose image GitHub updates in place: name the
       # image's interpreter, not a version. A project whose `requires-python` that interpreter can't
-      # satisfy requests a version it allows (`uv sync --python <version>`) and lets uv download it.
+      # satisfy lets uv download one, with the project's `.python-version`, or else a version it
+      # allows, in place of 3.13:
+      # `UV_PYTHON_DOWNLOADS=automatic uv sync --managed-python --python 3.13`, which overrides the
+      # project's uv settings for the install.
       # - run: npm ci
 
       # The untrusted review agent (Phase 1 triage + Phase 2 review) runs inside a per-process network
       # namespace via Anthropic's sandbox-runtime (`srt`): bubblewrap --unshare-net gives the agent a
-      # loopback-only netns and a host-side proxy allows only the model host (derived from API_BASE_URL),
-      # denying all other egress. Unlike job-level egress-block, this never filters the
-      # RUNNER's own control-plane heartbeat (it stays in the root netns), so it cannot get the runner
-      # reclaimed mid-review — the confirmed cause of long reviews dying (block reclaimed ~48% of long
-      # jobs, every non-block control 0%). Only the agent's traffic is jailed; setup, checkout, and
-      # gather run unfiltered. The allowlist is HOSTNAME-based at an HTTP CONNECT proxy, so a
-      # rotating-CDN endpoint can't lose an IP-allowlist race.
+      # loopback-only netns and a host-side proxy allows only the model host (derived from API_BASE_URL)
+      # + the EXTRA_ENDPOINTS var's hosts, denying all other egress. Unlike job-level egress-block, this
+      # never filters the RUNNER's own control-plane heartbeat (it stays in the root netns), so it cannot
+      # get the runner reclaimed mid-review — the confirmed cause of long reviews dying (block reclaimed
+      # ~48% of long jobs, every non-block control 0%). Only the agent's traffic is jailed; setup,
+      # checkout, and gather run unfiltered. The allowlist is HOSTNAME-based at an HTTP CONNECT proxy, so
+      # a rotating-CDN endpoint can't lose an IP-allowlist race.
       - name: Set up the agent network jail (sandbox-runtime)
         id: jail
         env:
           JOB_TOKEN: ${{ github.token }}
           API_BASE_URL: ${{ vars.API_BASE_URL }}
+          EXTRA_ENDPOINTS: ${{ vars.EXTRA_ENDPOINTS }}
           KNOWN_MODEL_HOSTS: ${{ vars.KNOWN_MODEL_HOSTS }}
         run: |
           set -euo pipefail
@@ -203,7 +208,7 @@ jobs:
           # AppArmor; when restricted (sysctl != 0 — covers 1 today and any future 2/3), grant just
           # bwrap the capability (passwordless sudo on hosted runners).
           userns_restriction="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" || userns_restriction=""
-          echo "kernel.apparmor_restrict_unprivileged_userns=${userns_restriction:-unreadable} on ${ImageOS:-an unknown image}${ImageVersion:+ $ImageVersion}, kernel $(uname -r), $(bwrap --version)"
+          echo "kernel.apparmor_restrict_unprivileged_userns=${userns_restriction:-unreadable} on ${ImageOS:-an unknown image}${ImageVersion:+ $ImageVersion}, $(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null || echo "PRETTY_NAME=unknown"), RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}, kernel $(uname -r), $(bwrap --version)"
           if [ "${userns_restriction:-0}" != "0" ]; then
             printf '%s\n' \
               'abi <abi/4.0>,' \
@@ -244,15 +249,16 @@ jobs:
             SOCKET_ARGS=(--allow-unix-sockets)
           fi
 
-          # Allowlist is the type-safe CLI's job (SSOT): model host (from API_BASE_URL). Add
-          # your ecosystem's hosts (registries, a non-default model API) with a trailing
-          # --extra "host1 host2", e.g. --extra "pypi.org files.pythonhosted.org". --strict-host fails
+          # Allowlist is the type-safe CLI's job (SSOT): model host (from API_BASE_URL) +
+          # EXTRA_ENDPOINTS. Add your ecosystem's hosts (registries, a non-default model API) via the
+          # EXTRA_ENDPOINTS var, e.g. "pypi.org files.pythonhosted.org". --strict-host fails
           # the setup closed if the host derived from API_BASE_URL is not a built-in provider
           # (a subdomain of anthropic.com or deepseek.com) or one you declare via the
-          # KNOWN_MODEL_HOSTS var — the guard against a mistyped API_BASE_URL silently sending your
-          # key elsewhere.
+          # KNOWN_MODEL_HOSTS or EXTRA_ENDPOINTS var — the guard against a mistyped API_BASE_URL silently
+          # sending your key elsewhere.
           code-review sandbox-config \
             --api-base-url "$API_BASE_URL" \
+            --extra "$EXTRA_ENDPOINTS" \
             --known-model-host "$KNOWN_MODEL_HOSTS" \
             --strict-host \
             "${SOCKET_ARGS[@]}" \

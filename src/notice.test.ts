@@ -185,6 +185,7 @@ describe("buildNoticeEnvelope egress note — issue #97", () => {
       expect(summary).toContain("egress is jailed to only");
       for (const host of allowlist) expect(summary).toContain(`\`${host}\``);
       expect(summary).toContain("extra_endpoints");
+      expect(summary).toContain("EXTRA_ENDPOINTS");
     }
   });
 

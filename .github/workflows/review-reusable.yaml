@@ -122,12 +122,12 @@ on:
         required: false
         default: max
       use_setup_action:
-        description: Run the consumer's local composite at ./.github/actions/code-review-setup (for uses:-based toolchain/cache setup this workflow can't and shouldn't own).
+        description: Run the consumer's local composite at ./.github/actions/code-review-setup (for uses:-based toolchain/cache setup this workflow can't and shouldn't own). Runs on the review job's runner label, as install_command does.
         type: boolean
         required: false
         default: false
       install_command:
-        description: Shell command to install project deps so the agent can run project code — the CI-fix pass reproducing a failure and checking a fix as its budget allows, the full review probing a suspected bug. Empty ⇒ no shell install. Runs on the review job's runner label, whose image GitHub updates in place and whose label a code-review release may change, so name the image's interpreter (`--python python3`) rather than a version. A project whose `requires-python` that interpreter cannot satisfy requests a version it allows and lets uv download it (`uv sync --python <version>` without `UV_PYTHON_DOWNLOADS=never`). Trusted consumer config.
+        description: Shell command to install project deps so the agent can run project code — the CI-fix pass reproducing a failure and checking a fix as its budget allows, the full review probing a suspected bug. Empty ⇒ no shell install. Runs on the review job's runner label, whose image GitHub updates in place and whose label a code-review release may change, so name the image's interpreter (`--python python3`) rather than a version. A project whose `requires-python` that interpreter cannot satisfy lets uv download one (`UV_PYTHON_DOWNLOADS=automatic uv sync --managed-python --python 3.13`, with the project's `.python-version`, or else a version it allows, in place of 3.13), which overrides the project's uv settings for the install. A self-hosted runner carrying that label would serve the job too, but the job assumes a throwaway GitHub-hosted one. Trusted consumer config.
         type: string
         required: false
         default: ""
@@ -377,6 +377,7 @@ jobs:
        inputs.conclusion == 'failure')
     # Not ubuntu-latest, which moves to a new image without notice: a 26.04 build it serves refuses
     # the nested user namespace the jail's seccomp helper creates, so the canary fails closed there.
+    # Temporary, until the jail runs on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # A newer CI run for the same PR branch cancels an in-flight review — bounds spend.
     # Job-level (not workflow-level): inputs.* is reliable here; in a called workflow's top-level
@@ -440,8 +441,9 @@ jobs:
         uses: ./.github/actions/code-review-setup
 
       # Simple shell install for consumers that don't need a `uses:`-based setup (npm ci,
-      # uv sync --python python3, pipx+uv, …). Empty ⇒ skip. Trusted consumer config authored in their own reviewed workflow
-      # (never PR/comment content), so `eval` here is a config knob, not an injection surface.
+      # uv sync --python python3, pipx+uv, …). Empty ⇒ skip. Trusted consumer config authored in their
+      # own reviewed workflow (never PR/comment content), so `eval` here is a config knob, not an
+      # injection surface.
       - name: Install project dependencies
         if: ${{ inputs.install_command != '' }}
         env:
@@ -475,7 +477,7 @@ jobs:
           # AppArmor; when restricted (sysctl != 0 — covers 1 today and any future 2/3), grant just
           # bwrap the capability (passwordless sudo on hosted runners).
           userns_restriction="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" || userns_restriction=""
-          echo "kernel.apparmor_restrict_unprivileged_userns=${userns_restriction:-unreadable} on ${ImageOS:-an unknown image}${ImageVersion:+ $ImageVersion}, kernel $(uname -r), $(bwrap --version)"
+          echo "kernel.apparmor_restrict_unprivileged_userns=${userns_restriction:-unreadable} on ${ImageOS:-an unknown image}${ImageVersion:+ $ImageVersion}, $(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null || echo "PRETTY_NAME=unknown"), RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}, kernel $(uname -r), $(bwrap --version)"
           if [ "${userns_restriction:-0}" != "0" ]; then
             printf '%s\n' \
               'abi <abi/4.0>,' \

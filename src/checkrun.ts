@@ -2,9 +2,9 @@
 // PR's own checks list, correlates by construction (it IS on the SHA), and — because the review runs
 // from the base repo's default branch with a write token — works for fork PRs too, whose head commit
 // is reachable in the base repo via the PR ref. The in-progress check is created at review start (the
-// announce job, in its own concurrency group) so it survives a superseding run's cancellation. A
-// completed review finalizes it `neutral` (non-gating); a hard-failed review, or one whose comment
-// job ended without reporting a post, finalizes it `failure`;
+// announce job, once its egress canary has passed, in its own concurrency group) so it survives a
+// superseding run's cancellation. A completed review finalizes it `neutral` (non-gating); a
+// hard-failed review, or one whose comment job ended without reporting a post, finalizes it `failure`;
 // a cancelled review finalizes its OWN check `cancelled` (issue #139). Every settlement is
 // OWNERSHIP-AWARE: it targets the check whose external_id names this run (stamped when the check is
 // created), so a same-SHA supersede — where a newer run's announce has already opened its own

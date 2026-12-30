@@ -8,6 +8,7 @@ import {
   isReusable,
   readRepoFile,
   repoRoot,
+  WORKFLOW_DIRECTORIES,
   WORKFLOW_EXTENSIONS,
 } from "./test-util.js";
 import { readPackageVersion } from "./index.js";
@@ -118,6 +119,7 @@ const HARDEN_RUNNER = {
   digest: "2729a7c62761011636927c1fdd6ae297c79cf96c",
   release: "v2.24.1",
 } as const;
+const PINNED_USE = `uses: step-security/harden-runner@${HARDEN_RUNNER.digest} # ${HARDEN_RUNNER.release}`;
 
 type Step = {
   id?: unknown;
@@ -140,42 +142,57 @@ type Workflow = { on?: unknown; permissions?: unknown; jobs: Record<string, Job>
 const workflowOf = (path: string): Workflow => parseYaml(readRepoFile(path)) as Workflow;
 
 describe("harden-runner pins", () => {
-  // A `uses:` line (mapping or list form) — a commented-out pin runs nothing, so it is not a site.
-  const HARDEN_RUNNER_RE = /^\s*(?:-\s*)?uses:\s*([\w.-]+)\/harden-runner@(\S+)(?:\s+#\s*(\S+))?/i;
+  const unpinnedUses = (text: string): readonly string[] =>
+    text
+      .split("\n")
+      .flatMap((line, index) =>
+        !/harden-runner@|\buses["']?\s*:.*harden-runner/i.test(line) ||
+        [PINNED_USE, `- ${PINNED_USE}`].includes(line.trim())
+          ? []
+          : [`${String(index + 1)}: ${line.trim()}`],
+      );
 
-  it(`every harden-runner use pins step-security's ${HARDEN_RUNNER.release} by its digest`, () => {
-    const sites = allWorkflows().flatMap((path) =>
-      readRepoFile(path)
-        .split("\n")
-        .flatMap((line, index) => {
-          const match = HARDEN_RUNNER_RE.exec(line);
-          return match === null
-            ? []
-            : [
-                {
-                  at: `${path}:${String(index + 1)}`,
-                  owner: match[1] ?? "",
-                  ref: match[2] ?? "",
-                  label: match[3] ?? "(no label)",
-                },
-              ];
-        }),
-    );
-    expect(sites.length).toBeGreaterThan(0);
+  it(`every line of a YAML or Markdown file that has harden-runner in its \`uses:\`, or with a ref, pins step-security's ${HARDEN_RUNNER.release} by its digest`, () => {
+    expect(PINNED_USE).toMatch(/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+    expect(pinSurfaces()).toContain("./README.md");
     expect(
-      sites
-        .filter(
-          (site) =>
-            site.owner.toLowerCase() !== "step-security" ||
-            site.ref !== HARDEN_RUNNER.digest ||
-            site.label !== HARDEN_RUNNER.release,
-        )
-        .map((site) => `${site.at}: ${site.owner}/harden-runner@${site.ref} # ${site.label}`),
+      pinSurfaces().flatMap((path) =>
+        unpinnedUses(readRepoFile(path)).map((line) => `${path}:${line}`),
+      ),
     ).toEqual([]);
   });
 
+  it("no workflow file is in a subfolder, where the pins are checked but not the locks", () => {
+    expect(
+      WORKFLOW_DIRECTORIES.flatMap((folder) =>
+        pinSurfaces().filter((path) => path.startsWith(`./${folder}/`) && !path.endsWith(".md")),
+      ).toSorted(),
+    ).toEqual(allWorkflows().map((path) => `./${path}`));
+  });
+
+  it("accepts a line with a harden-runner use only when it is the one pinned line", () => {
+    const ref = `step-security/harden-runner@${HARDEN_RUNNER.digest}`;
+    const refused: readonly string[] = [
+      `uses: "${ref}" # ${HARDEN_RUNNER.release}`,
+      "step-security/harden-runner@v2",
+      "uses: Step-Security/Harden-Runner@v2",
+      `- { uses: ${ref} }`,
+      `uses: ${ref}`,
+      `${PINNED_USE} and more`,
+      `# ${PINNED_USE}`,
+      PINNED_USE.replace("step-security", "a-fork"),
+      "- uses: step-security/harden-runner",
+      '"uses" : docker://step-security/harden-runner:v2',
+    ];
+    expect(unpinnedUses(`- ${PINNED_USE}\n- name: Lock\n  ${PINNED_USE}\n`)).toEqual([]);
+    expect(unpinnedUses("# causes: harden-runner#675, so this job uses: x")).toEqual([]);
+    expect(unpinnedUses(refused.join("\n"))).toEqual(
+      refused.map((line, index) => `${String(index + 1)}: ${line}`),
+    );
+  });
+
   // Derived from the jobs' own permissions, so a new write-token job cannot skip the lock unnoticed.
-  // The review workflows are the product; this repo's own ci and release jobs are not in scope.
+  // The review workflows are the product; this repo's own ci and release jobs only audit egress.
   const reviewWorkflows = (): readonly string[] =>
     allWorkflows().filter((path) => /\/review[\w-]*\.ya?ml$/.test(path));
 
@@ -357,17 +374,49 @@ describe("harden-runner pins", () => {
     ]);
   });
 
+  it("ci and release keep their harden-runner step, with no input but the audit policy", () => {
+    expect(
+      allWorkflows()
+        .filter((path) => !reviewWorkflows().includes(path))
+        .flatMap((path) =>
+          Object.entries(workflowOf(path).jobs).map(([name, job]) => ({
+            job: `${path} → ${name}`,
+            hardenRunner: (job.steps ?? [])
+              .filter(isLock)
+              .map((step) => ({ skippable: isSkippable(step), with: step.with })),
+          })),
+        ),
+    ).toEqual(
+      [".github/workflows/ci.yaml → ci", ".github/workflows/release.yaml → publish"].map((job) => ({
+        job,
+        hardenRunner: [{ skippable: false, with: { "egress-policy": "audit" } }],
+      })),
+    );
+  });
+
+  const keysOutside = (allowed: readonly string[], value: object = {}): readonly string[] =>
+    Object.keys(value).filter((key) => !allowed.includes(key));
+
   const lockProblem = (name: string, job: Job, canonicalCanary: string): string | null => {
     const steps = job.steps ?? [];
     const lock = steps.findIndex(isLock);
-    const canary = steps.find((step, index) => index > lock && isCanary(step));
     const locks = steps.filter(isLock);
     if (locks.map((step) => String(step.with?.["egress-policy"])).join() !== "block")
       return "not exactly one block-mode lock";
     if (isSkippable(locks[0] ?? {})) return "the lock can be skipped";
     if (hostsOf(locks[0] ?? {}).join() !== (EXPECTED_HOSTS[name] ?? []).join())
       return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${(EXPECTED_HOSTS[name] ?? ["(no entry)"]).join(" ")}`;
-    if (canary === undefined) return "no canary after the lock";
+    const lockExtras = [
+      ...keysOutside(["name", "uses", "with", "if", "continue-on-error"], locks[0]),
+      ...keysOutside(["egress-policy", "allowed-endpoints"], locks[0]?.with),
+    ];
+    if (lockExtras.length > 0) return `the lock also sets ${lockExtras.join(", ")}`;
+    if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 1))))
+      return "a step before the canary names a token or a secret";
+    const canary = steps[lock + 1];
+    if (canary === undefined || !isCanary(canary)) return "no canary directly after the lock";
+    const canaryExtras = keysOutside(["id", "name", "run", "if", "continue-on-error"], canary);
+    if (canaryExtras.length > 0) return `the canary also sets ${canaryExtras.join(", ")}`;
     if (isSkippable(canary)) return "the canary can be skipped";
     if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
     const unverified = steps
@@ -382,7 +431,7 @@ describe("harden-runner pins", () => {
       : null;
   };
 
-  it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary after the lock, and bounds its run time", () => {
+  it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary directly after the lock, and bounds its run time", () => {
     const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"];
     const canonicalCanary = canaryCommands((announce?.steps ?? []).find(isCanary) ?? {});
     expect(canonicalCanary).toContain("https://example.com");
@@ -440,15 +489,36 @@ describe("harden-runner pins", () => {
     expect(jobs.filter((entry) => entry.problem !== null)).toEqual([]);
   });
 
+  const announceSteps = (): readonly Step[] =>
+    workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]?.steps ?? [];
+  const problemWith = (steps: readonly Step[]): string | null =>
+    lockProblem("announce", { steps }, canaryCommands(announceSteps().find(isCanary) ?? {}));
+
+  it("names what a lock or its canary may not have", () => {
+    const steps = announceSteps();
+    const changing = (isChanged: (step: Step) => boolean, extra: object): readonly Step[] =>
+      steps.map((step) => (isChanged(step) ? { ...step, ...extra } : step));
+    expect(problemWith(steps)).toBeNull();
+    expect(
+      problemWith(changing(isLock, { env: {}, with: { ...steps.find(isLock)?.with, policy: "" } })),
+    ).toBe("the lock also sets env, policy");
+    expect(problemWith(changing(isCanary, { env: {}, shell: "sh" }))).toBe(
+      "the canary also sets env, shell",
+    );
+    expect(problemWith(steps.toSpliced(steps.findIndex(isCanary), 0, { run: "true" }))).toBe(
+      "no canary directly after the lock",
+    );
+    expect(
+      [
+        [{ run: "echo ${{ github.token }}" }, ...steps],
+        [{ run: "echo ${{ secrets.PASSWORD }}" }, ...steps],
+        changing(isLock, { name: "${{ github.token }}" }),
+      ].map(problemWith),
+    ).toEqual(Array(3).fill("a step before the canary names a token or a secret"));
+  });
+
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {
-    const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"] ?? {};
-    const steps = announce.steps ?? [];
-    const problemWith = (changed: readonly Step[]): string | null =>
-      lockProblem(
-        "announce",
-        { ...announce, steps: changed },
-        canaryCommands(steps.find(isCanary) ?? {}),
-      );
+    const steps = announceSteps();
     expect(problemWith(steps)).toBeNull();
     expect(problemWith([...steps, { name: "Later", if: "failure()" }])).toContain("Later");
     expect(
@@ -456,21 +526,18 @@ describe("harden-runner pins", () => {
     ).toContain("steps.canary");
   });
 
-  it("announce opens the check-run even when its sticky failed, in both copies", () => {
+  it("announce opens the check-run even when its sticky failed, in every copy", () => {
     expect(
-      [".github/workflows/review-reusable.yaml", "examples/workflows/review.yaml"]
-        .map(
-          (path) =>
-            workflowOf(path).jobs["announce"]?.steps?.find((step) =>
-              step.run?.includes("code-review check-run in_progress"),
-            )?.if,
-        )
-        .map((condition) =>
-          typeof condition === "string" ? requiredTerms(condition).toSorted() : condition,
-        ),
+      reviewWorkflows().flatMap((path) => {
+        const announce = workflowOf(path).jobs["announce"];
+        if (announce === undefined) return [];
+        const opensCheckRun = (step: Step): boolean =>
+          step.run?.includes("code-review check-run in_progress") === true;
+        return [`${path}: ${String(announce.steps?.find(opensCheckRun)?.if)}`];
+      }),
     ).toEqual([
-      [withoutGroups("always()"), CANARY_GATE],
-      [withoutGroups("always()"), CANARY_GATE],
+      ".github/workflows/review-reusable.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
+      "examples/workflows/review.yaml: ${{ always() && steps.canary.outcome == 'success' }}",
     ]);
   });
 });

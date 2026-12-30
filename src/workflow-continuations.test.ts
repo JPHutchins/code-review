@@ -622,6 +622,8 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
   ] as const;
   const opening = (path: string): readonly string[] =>
     between(linesOf(path, JAIL), "NIX_DEVSHELL=false", 'echo "nix_devshell=$NIX_DEVSHELL"');
+  const tokenScrub = (path: string): readonly string[] =>
+    between(linesOf(path, JAIL), "for conf in /etc/nix/nix.conf", "done");
   // Untrimmed, so the shell's structure (what sits inside each `if`) is compared; without comment
   // lines, whose prose may differ.
   const commandsOf = (step: Step): readonly string[] =>
@@ -643,10 +645,10 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
         '"${SOCKET_ARGS[@]}" \\',
         '--out "$RUNNER_TEMP/sandbox.json"',
       ]);
-      expect(between(linesOf(path, JAIL), "for conf in /etc/nix/nix.conf", "done")).toEqual([
+      expect(tokenScrub(path)).toEqual([
         'for conf in /etc/nix/nix.conf /etc/nix/nix.custom.conf "$HOME/.config/nix/nix.conf"; do',
         `if [ -f "$conf" ] && grep -q 'access-tokens' "$conf"; then`,
-        `sudo sed -i --follow-symlinks '/^[[:space:]]*access-tokens[[:space:]]*=/d' "$conf"`,
+        `sudo sed -i --follow-symlinks -E '/^[[:space:]]*(extra-)?access-tokens[[:space:]]*=/d' "$conf"`,
         "fi",
         "done",
       ]);
@@ -749,6 +751,25 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
   });
 
   for (const workflowPath of copies) {
+    it.skipIf(process.platform !== "linux")(
+      `${workflowPath}: the scrub deletes each access token setting from each Nix config, and nothing else`,
+      () => {
+        const home = scratch();
+        const configs = ["nix.conf", "nix.custom.conf", ".config/nix/nix.conf"];
+        const kept = "# access-tokens = none\nextra-experimental-features = flakes\n";
+        const settings = ["access-tokens", "extra-access-tokens"].flatMap((name) =>
+          [`${name} = `, `${name}=`, ` \t${name}\t=\t`].map((key) => `${key}github.com=secret\n`),
+        );
+        mkdirSync(join(home, ".config/nix"), { recursive: true });
+        for (const conf of configs) writeFileSync(join(home, conf), settings.join("") + kept);
+        const scrub = tokenScrub(workflowPath).join("\n").replaceAll("/etc/nix", home);
+        execFileSync("bash", ["-euo", "pipefail", "-c", `sudo() { "$@"; }\n${scrub}`], {
+          env: { PATH: process.env["PATH"], HOME: home },
+        });
+        for (const conf of configs) expect(readFileSync(join(home, conf), "utf-8")).toBe(kept);
+      },
+    );
+
     it(`${workflowPath}: the host is left alone and the review not told when the jail does not open`, () => {
       const lines = opening(workflowPath);
       const run = (socketArgs: string, sandbox: unknown) => {

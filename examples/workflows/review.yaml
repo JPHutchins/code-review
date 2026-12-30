@@ -232,7 +232,7 @@ jobs:
           # may carry the same: neither is left where the jailed agents can read it.
           for conf in /etc/nix/nix.conf /etc/nix/nix.custom.conf "$HOME/.config/nix/nix.conf"; do
             if [ -f "$conf" ] && grep -q 'access-tokens' "$conf"; then
-              sudo sed -i --follow-symlinks '/^[[:space:]]*access-tokens[[:space:]]*=/d' "$conf"
+              sudo sed -i --follow-symlinks -E '/^[[:space:]]*(extra-)?access-tokens[[:space:]]*=/d' "$conf"
             fi
           done
           # The installer's receipt keeps the token too; replaced literally, so the store cache can still

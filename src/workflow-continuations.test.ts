@@ -1665,6 +1665,10 @@ describe("finalize — every way the review and comment jobs end settles the sti
       return found!.script;
     };
 
+    it(`${workflowPath}: waits for announce, whose notice would replace its own`, () => {
+      expect(workflowAt(WORKFLOWS, workflowPath).jobs["finalize"]?.needs).toContain("announce");
+    });
+
     it.each([
       ["a comment job cancelled before it reported a post", "success", "cancelled", "", NOT_LANDED],
       ["a comment job cancelled after its post landed", "success", "cancelled", "true", SETTLED],

@@ -1534,7 +1534,7 @@ jobs:
   # — EXCEPT for a cancelled review, which runs finalize regardless so a cancellation racing past
   # assemble still gets settled (issue #139).
   finalize:
-    needs: [review, comment]
+    needs: [announce, review, comment]
     if: >-
       ${{ always() &&
           github.event.workflow_run.event == 'pull_request' &&

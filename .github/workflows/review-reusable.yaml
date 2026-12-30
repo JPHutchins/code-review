@@ -1858,7 +1858,7 @@ jobs:
   # cancelled with the review, so the guard would otherwise skip finalize and nothing settles the
   # review — run finalize for cancelled regardless of has_findings (issue #139).
   finalize:
-    needs: [review, comment]
+    needs: [announce, review, comment]
     if: >-
       ${{ always() &&
           inputs.trigger_event == 'pull_request' &&

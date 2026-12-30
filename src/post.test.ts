@@ -433,12 +433,13 @@ describe("post — the landed signal (issue #254)", () => {
         const forging: GhApi = (args, stdin, env) =>
           (args[0] === "repos/owner/repo/pulls/42/reviews" && !args.includes("--paginate")) ||
           (args[0] === "repos/owner/repo/pulls/42/comments" && args.includes("--input"))
-            ? Promise.reject(new Error("HTTP 422\n::error::forged"))
+            ? Promise.reject(new Error("HTTP 422\n::error::forged ##[error]forged"))
             : api(args, stdin, env);
         await expect(post(input(), forging)).resolves.toBeUndefined();
         const written = stderrSpy.mock.calls.map(([chunk]) => String(chunk)).join("");
         expect(written).toContain("HTTP 422 ::error::forged");
         expect(written.split("\n").some((line) => line.startsWith("::error::forged"))).toBe(false);
+        expect(written).not.toContain("##[");
       } finally {
         stderrSpy.mockRestore();
       }
@@ -3448,7 +3449,7 @@ describe("post — the stale-price warn is gated on the providedness flag (issue
     try {
       const warnFired = (): boolean =>
         stderrSpy.mock.calls.some(([chunk]) =>
-          String(chunk).includes("::warning:: code-review cost"),
+          String(chunk).includes("::warning::code-review cost"),
         );
       const { api } = mkMockGhApi(mkMocks("<!-- code-review -->"));
       await expect(post(mkInput({ pricesProvided: false }), api)).resolves.toBeUndefined();

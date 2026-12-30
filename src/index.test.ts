@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { spawnSync } from "node:child_process";
 import { legacyEmbeddedMarker, runCli } from "./test-util.js";
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,7 +68,7 @@ describe("cli — check-cost", () => {
     expect(out.pricesProvided).toBe(true);
     expect(out.transcripts).toHaveLength(1);
     // The fixture map predates the CLI's release — a PROVIDED stale map warns (issue #220).
-    expect(stderr).toContain("::warning:: code-review cost");
+    expect(stderr).toContain("::warning::code-review cost");
   });
 
   it("reports zero spend and warns (never crashes) when the transcript is unreadable", async () => {
@@ -98,7 +99,7 @@ describe("cli — check-cost", () => {
     expect(stderr).toContain("cost will be reported as N/A");
     // The bundled example map never trips the staleness warn — a consumer who configured no
     // pricing must not be told to fix a map they never supplied (issue #220 review r1).
-    expect(stderr).not.toContain("::warning:: code-review cost");
+    expect(stderr).not.toContain("::warning::code-review cost");
     const out = JSON.parse(stdout) as {
       totalInputTokens: number;
       totalCostUSD: number;
@@ -698,6 +699,28 @@ describe("cli — extract", () => {
     expect(stderr).toContain("ambiguous");
   });
 
+  it("findings: nothing recovered logs each rung on a line of its own", async () => {
+    const native = join(tmpDir, "native.json");
+    writeFileSync(native, JSON.stringify({ result: "prose\n::error::forged ##[error]forged" }));
+    const { stderr, exitCode } = await runCli([
+      "extract",
+      native,
+      "--adapter",
+      "claude-code",
+      "--kind",
+      "findings",
+    ]);
+    expect(exitCode).toBe(1);
+    expect(stderr.split("\n")).toEqual([
+      expect.stringMatching(/^extract: /),
+      expect.stringMatching(/^agent-file rung: /),
+      expect.stringMatching(/^structured_output rung: /),
+      expect.stringMatching(/^result rung: .*prose ::error::forged ## \[error\]forged$/),
+      expect.stringMatching(/^could not recover /),
+      "",
+    ]);
+  });
+
   it("triage: pure-JSON result (fixture 14) recovers ok, exit 0", async () => {
     const { stdout, exitCode } = await runCli([
       "extract",
@@ -877,6 +900,18 @@ describe("cli — validate-patches", () => {
     expect(parsed.findings[0]?.end_line).toBe(2);
     expect(parsed.findings[0]?.patch).toBe(patch);
     expect(parsed.findings[0]?.suggestion).toBeUndefined();
+  });
+
+  it("keeps a finding's path on the log line that names it, so the path cannot start a workflow command", async () => {
+    const findingsPath = join(tmpDir, "findings.json");
+    writeFileSync(
+      findingsPath,
+      mkFindingsDoc({ path: "a.ts\n::stop-commands::token ##[error]forged", patch: "x" }),
+    );
+    const { stderr } = await runCli(["validate-patches", findingsPath, "--repo-root", tmpDir]);
+    expect(stderr).toMatch(
+      /^validate-patches: a\.ts ::stop-commands::token ## \[error\]forged: .*\n$/,
+    );
   });
 
   it("keeps a pure-insertion patch that applies cleanly, leaving the finding's range untouched (issue #30)", async () => {
@@ -1199,6 +1234,7 @@ describe("cli — validate --explain (issue #45: schema on failure, fix the shap
     expect(stderr).toContain('"path"'); // the schema itself, with real property names
     expect(stderr).toContain('"severity"');
     expect(stderr).toContain('"confidence"');
+    expect(stderr.split("\n")).toContain("{");
   });
 
   it("--explain on the bundled live file pins the version it resolved — a 0.10 stamp gets the 0.10 pin", async () => {
@@ -3029,5 +3065,33 @@ describe("parse-command — a head it cannot resolve fails the gate, never a qui
       process.exitCode = undefined;
       rmSync(bin, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the entry point", () => {
+  it("logs an uncaught error whole and exits 1, and the error's text starts no workflow command", () => {
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "src/index.ts",
+        "inline",
+        sampleFindingsPath,
+        "--diff",
+        join(tmpDir, "absent\n::error::forged ##[error]forged"),
+      ],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, VITEST: "", TSX_DISABLE_CACHE: "1" },
+        encoding: "utf-8",
+      },
+    );
+    expect(status).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(
+      /^Error: ENOENT: .*absent\n: :error::forged ## \[error\]forged'\n +at /m,
+    );
+    expect(stderr).not.toMatch(/^\s*::|##\[/m);
   });
 });

@@ -13,7 +13,8 @@ import { ghArtifactReader, resolvePriorFindings, type ArtifactReader } from "./a
 import { isFullReviewAncestry, parseDialogueMarker } from "./surface.js";
 import { fetchDiff, fetchPrCandidates, resolvePr } from "./pr.js";
 import { parseJsonl } from "./transcript.js";
-import { annotationSafe, BODY_CLIP_CHARS, clipText, errMsg } from "./util.js";
+import { annotate, logLine } from "./log.js";
+import { BODY_CLIP_CHARS, clipText, errMsg } from "./util.js";
 
 export interface GatherInput {
   readonly repo: string;
@@ -195,11 +196,9 @@ const fetchFullDiff = async (
       "Accept: application/vnd.github.v3.diff",
     ]);
     if (diff.length > 0) return diff;
-    process.stderr.write(
-      `compare diff for ${defaultBranch}...${headSha} was empty — falling back to git diff\n`,
-    );
+    logLine(`compare diff for ${defaultBranch}...${headSha} was empty — falling back to git diff`);
   } catch (err) {
-    process.stderr.write(`compare diff fetch failed (${errMsg(err)}) — falling back to git diff\n`);
+    logLine(`compare diff fetch failed (${errMsg(err)}) — falling back to git diff`);
   }
   await gitRun([...FETCH_WITHOUT_DETACHED_CHILDREN, "origin", headSha]);
   // Three-dot, matching the compare API's semantics (merge-base...head): the checked-out default
@@ -246,8 +245,8 @@ const fetchCompareCommits = async (
   // message to the agent, so name any drop rather than let an unscanned message pass silently.
   const dropped = decoded.length - commits.length;
   if (dropped > 0) {
-    process.stderr.write(
-      `Warning: ${String(dropped)} of ${String(rows.length)} commit row(s) failed to decode — their messages are NOT in the triage scan though a checkout's git log still exposes them\n`,
+    logLine(
+      `Warning: ${String(dropped)} of ${String(rows.length)} commit row(s) failed to decode — their messages are NOT in the triage scan though a checkout's git log still exposes them`,
     );
   }
   return commits;
@@ -296,8 +295,8 @@ const fetchJsonlRows = async (
   try {
     return parseJsonl(await ghApi([endpoint, "--paginate", "--jq", jq]));
   } catch (err) {
-    process.stderr.write(
-      `Warning: could not fetch ${endpoint} (${errMsg(err)}) — omitting it from the review context\n`,
+    logLine(
+      `Warning: could not fetch ${endpoint} (${errMsg(err)}) — omitting it from the review context`,
     );
     return null;
   }
@@ -354,8 +353,8 @@ const boundedHuman = <
   );
   const kept = human.slice(-MAX_CONVERSATION_COMMENTS);
   if (kept.length < human.length) {
-    process.stderr.write(
-      `Note: PR has ${String(human.length)} ${label} — feeding the review the most recent ${String(MAX_CONVERSATION_COMMENTS)}\n`,
+    logLine(
+      `Note: PR has ${String(human.length)} ${label} — feeding the review the most recent ${String(MAX_CONVERSATION_COMMENTS)}`,
     );
   }
   return kept.map(project);
@@ -411,18 +410,15 @@ const stageJobLog = async (
     // GitHub serves a "no log available" placeholder body when a job produced none (a killed
     // runner, no step output). A placeholder is not a log, so it is never staged.
     if (log.trim() === "no log available" || log.trim() === "") {
-      process.stderr.write(
-        `Warning: job ${String(jobId)} has no log available (placeholder body) — not staged
-`,
-      );
+      logLine(`Warning: job ${String(jobId)} has no log available (placeholder body) — not staged`);
       return null;
     }
     const file = `job_${String(jobId)}.log`;
     writeFileSync(join(outDir, file), log);
     return file;
   } catch (err) {
-    process.stderr.write(
-      `Warning: failed to download logs for job ${String(jobId)}: ${errMsg(err)} — continuing with the logs retrieved so far\n`,
+    logLine(
+      `Warning: failed to download logs for job ${String(jobId)}: ${errMsg(err)} — continuing with the logs retrieved so far`,
     );
     return null;
   }
@@ -477,8 +473,9 @@ const downloadFailingJobLogs = async (
     )}\n`,
   );
   if (failing.length > selected.length) {
-    process.stderr.write(
-      `::warning::${annotationSafe(`${String(failing.length)} failing job(s) in run ${runId}; staged ${String(staged)} of the first ${String(selected.length)} log(s) — the review does not see the rest`)}\n`,
+    annotate(
+      "warning",
+      `${String(failing.length)} failing job(s) in run ${runId}; staged ${String(staged)} of the first ${String(selected.length)} log(s) — the review does not see the rest`,
     );
   }
   if (staged === 0) {
@@ -490,12 +487,11 @@ const downloadFailingJobLogs = async (
       failing.length > 0
         ? `${String(failing.length)} failing job(s) reported`
         : "no job concluded 'failure' (timeouts or cancellations)";
-    process.stderr.write(
-      `::warning::${annotationSafe(
-        `No failing-job logs could be staged for run ${runId} (${reported}) — the review must reproduce the failures itself${
-          failing.length > 0 ? " (the failing jobs are listed in failed_jobs.json)" : ""
-        }`,
-      )}\n`,
+    annotate(
+      "warning",
+      `No failing-job logs could be staged for run ${runId} (${reported}) — the review must reproduce the failures itself${
+        failing.length > 0 ? " (the failing jobs are listed in failed_jobs.json)" : ""
+      }`,
     );
   }
   return { staged, failing: failing.length };
@@ -556,8 +552,9 @@ const stagePassedRun = async (
     }, Promise.resolve(new Map()));
     writeIndex(logs);
     if (ran.length > selected.length) {
-      process.stderr.write(
-        `::warning::${annotationSafe(`${String(ran.length)} jobs ran in the passed run ${runId}; logs were staged for the first ${String(selected.length)} only`)}\n`,
+      annotate(
+        "warning",
+        `${String(ran.length)} jobs ran in the passed run ${runId}; logs were staged for the first ${String(selected.length)} only`,
       );
     }
     return {
@@ -568,8 +565,9 @@ const stagePassedRun = async (
       },
     };
   } catch (err) {
-    process.stderr.write(
-      `::warning::${annotationSafe(`the passed CI run's jobs could not be staged (${errMsg(err)}) — the review knows CI passed, not what its jobs reported`)}\n`,
+    annotate(
+      "warning",
+      `the passed CI run's jobs could not be staged (${errMsg(err)}) — the review knows CI passed, not what its jobs reported`,
     );
     return { staged: 0, passed: null };
   }
@@ -584,12 +582,12 @@ export const gather = async (
   const candidates = await fetchPrCandidates(input.repo, input.headSha, ghApi);
   const resolution = resolvePr(candidates, input.headBranch);
   if (resolution.kind === "none") {
-    process.stderr.write(`No open PR for ${input.headSha} — nothing to review\n`);
+    logLine(`No open PR for ${input.headSha} — nothing to review`);
     return { kind: "skip" };
   }
   if (resolution.kind === "not-open") {
-    process.stderr.write(
-      `PR #${String(resolution.prNumber)} for ${input.headSha} is not open (state: ${resolution.state}) — nothing to review\n`,
+    logLine(
+      `PR #${String(resolution.prNumber)} for ${input.headSha} is not open (state: ${resolution.state}) — nothing to review`,
     );
     return { kind: "skip" };
   }
@@ -610,8 +608,8 @@ export const gather = async (
   const prDiff = await (async () => {
     const apiDiff = await fetchApiDiff(input.repo, prNumber, ghApi);
     if (apiDiff !== null && !(apiDiff.length === 0 && meta.changed_files > 0)) return apiDiff;
-    process.stderr.write(
-      `PR diff fetch failed or was empty for ${String(meta.changed_files)} changed files — falling back to git diff\n`,
+    logLine(
+      `PR diff fetch failed or was empty for ${String(meta.changed_files)} changed files — falling back to git diff`,
     );
     await gitRun([...FETCH_WITHOUT_DETACHED_CHILDREN, "origin", input.headSha]);
     return gitRun(["diff", meta.base_sha, input.headSha]);
@@ -714,13 +712,13 @@ export const gather = async (
     }),
   );
   if (seedsFromPrior && priorFindings === null) {
-    process.stderr.write(
-      `Note: the prior review's findings did not resolve — id-shaped answers are staged as unmatched, the newest ${String(RESPONSES_LIMIT)}\n`,
+    logLine(
+      `Note: the prior review's findings did not resolve — id-shaped answers are staged as unmatched, the newest ${String(RESPONSES_LIMIT)}`,
     );
   }
   if (harvest.dropped > 0) {
-    process.stderr.write(
-      `Note: ${String(harvest.dropped)} answer(s) beyond the newest ${String(RESPONSES_LIMIT)} matching a prior finding, or the newest ${String(RESPONSES_LIMIT)} id-shaped ones matching none, were not staged\n`,
+    logLine(
+      `Note: ${String(harvest.dropped)} answer(s) beyond the newest ${String(RESPONSES_LIMIT)} matching a prior finding, or the newest ${String(RESPONSES_LIMIT)} id-shaped ones matching none, were not staged`,
     );
   }
   writeFileSync(

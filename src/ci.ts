@@ -10,6 +10,7 @@ import { PathReporter } from "io-ts/lib/PathReporter.js";
 import type { GhApi } from "./gh.js";
 import { runGhApi } from "./gh.js";
 import { parseJsonl } from "./transcript.js";
+import { logLine } from "./log.js";
 import { errMsg } from "./util.js";
 
 const RunCodec = t.intersection([
@@ -72,8 +73,8 @@ export const resolveCiRun = async (
     const firstDrift = decoded.find((d) => d._tag === "Left");
     const detail =
       firstDrift === undefined ? "" : ` (${PathReporter.report(firstDrift).join("; ")})`;
-    process.stderr.write(
-      `Warning: ${String(dropped)} of ${String(rows.length)} workflow-run row(s) from ${endpoint} failed to decode${detail} — excluded from the lookup\n`,
+    logLine(
+      `Warning: ${String(dropped)} of ${String(rows.length)} workflow-run row(s) from ${endpoint} failed to decode${detail} — excluded from the lookup`,
     );
   }
   const latest = runs
@@ -138,8 +139,8 @@ export const awaitCiConclusion = async (
     try {
       return await resolveCiRun(repo, headSha, options.workflowName, deps.ghApi);
     } catch (err) {
-      process.stderr.write(
-        `Warning: CI-run lookup for ${headSha} failed (${errMsg(err)}) — retrying until the timeout\n`,
+      logLine(
+        `Warning: CI-run lookup for ${headSha} failed (${errMsg(err)}) — retrying until the timeout`,
       );
       return { run: null, seenNames: [] };
     }

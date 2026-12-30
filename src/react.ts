@@ -4,6 +4,7 @@
 import * as t from "io-ts";
 import type { GhApi } from "./gh.js";
 import { runGhApi } from "./gh.js";
+import { logLine } from "./log.js";
 import { errMsg, tryParseJson } from "./util.js";
 
 // GitHub's fixed reaction vocabulary — there is no ✅; 🚀 (rocket) reads as "review shipped".
@@ -52,7 +53,7 @@ const removeReactions = async (
     const parsed = tryParseJson(line);
     const decoded = parsed.ok ? ReactionCodec.decode(parsed.value) : undefined;
     if (decoded === undefined || decoded._tag === "Left") {
-      process.stderr.write("code-review react: could not decode a reaction entry — skipping\n");
+      logLine("code-review react: could not decode a reaction entry — skipping");
       continue;
     }
     if (decoded.right.content !== content) continue;
@@ -61,11 +62,11 @@ const removeReactions = async (
       "--method",
       "DELETE",
       `${reactionsPath(repo, commentId)}/${String(decoded.right.id)}`,
-    ]).catch((err: unknown) =>
-      process.stderr.write(
-        `code-review react: could not remove reaction ${String(decoded.right.id)} (${errMsg(err)}) — skipping\n`,
-      ),
-    );
+    ]).catch((err: unknown) => {
+      logLine(
+        `code-review react: could not remove reaction ${String(decoded.right.id)} (${errMsg(err)}) — skipping`,
+      );
+    });
   }
 };
 

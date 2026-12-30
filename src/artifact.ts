@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { parseConvergenceMarker, parseFindingsMarker } from "./surface.js";
-import { annotationSafe, errMsg } from "./util.js";
+import { annotate } from "./log.js";
+import { errMsg } from "./util.js";
 import { withEscapeRetry } from "./gh.js";
 
 const run = promisify(execFile);
@@ -88,8 +89,9 @@ export const readArtifactFindings = (
         });
         const target = containedPath(dir, member);
         if (target === null) {
-          process.stderr.write(
-            `::warning::the findings artifact names a member outside the archive directory (${member}) — the re-review seeds without the prior document`,
+          annotate(
+            "warning",
+            `the findings artifact names a member outside the archive directory (${member}) — the re-review seeds without the prior document`,
           );
           return null;
         }
@@ -104,10 +106,9 @@ export const readArtifactFindings = (
       // Every other best-effort channel in gather/post logs its failures; a mute one made an
       // expired-artifact cold seed undiagnosable. ::warning:: so the Actions UI surfaces it as an
       // annotation, not just a log line (issue #233 r1 + r2).
-      process.stderr.write(
-        annotationSafe(
-          `::warning::could not resolve the prior findings artifact ${zipUrl} (${errMsg(err)}) — the re-review seeds without the prior document`,
-        ),
+      annotate(
+        "warning",
+        `could not resolve the prior findings artifact ${zipUrl} (${errMsg(err)}) — the re-review seeds without the prior document`,
       );
       return null;
     }
@@ -168,10 +169,9 @@ export const resolvePriorFindings = async (
   try {
     return withStampedConvergence(JSON.parse(text), body);
   } catch (err) {
-    process.stderr.write(
-      annotationSafe(
-        `::warning::could not parse the findings document fetched from ${url} (${errMsg(err)}) — the re-review seeds without the prior document`,
-      ),
+    annotate(
+      "warning",
+      `could not parse the findings document fetched from ${url} (${errMsg(err)}) — the re-review seeds without the prior document`,
     );
     return null;
   }

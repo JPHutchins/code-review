@@ -15,6 +15,7 @@
 
 import type { GhApi } from "./gh.js";
 import { runGhApi } from "./gh.js";
+import { logLine } from "./log.js";
 import { parseJsonl } from "./transcript.js";
 
 export const CHECK_RUN_NAME = "Code review";
@@ -212,7 +213,7 @@ export const checkRun = async (input: CheckRunInput, ghApi: GhApi = runGhApi): P
       ? decideCancelledAction(checks, input.runUrl)
       : decideCheckAction(checks, intent, input.runUrl);
   if (action.kind === "noop") {
-    process.stderr.write(`code-review check-run: ${action.reason} — leaving it\n`);
+    logLine(`code-review check-run: ${action.reason} — leaving it`);
     return;
   }
   const body =

@@ -121,7 +121,8 @@ import {
 } from "./answered.js";
 import { answersFrom, closingResponses, isTrustedResponse, withRulingsOn } from "./responses.js";
 import { RulingCodec } from "./response-grammar.js";
-import { annotationSafe, asRecord, errMsg, tryParseJson } from "./util.js";
+import { annotate, logLine } from "./log.js";
+import { asRecord, errMsg, tryParseJson } from "./util.js";
 
 export interface PostInput {
   readonly repo: string;
@@ -177,7 +178,7 @@ export interface PostInput {
 const DEFAULT_MARKER = "<!-- code-review -->";
 
 const EMPTY_MECHANIC_LEAVE_MESSAGE =
-  "The CI-fix pass found no issues and the sticky already reflects a completed full review — leaving it in place\n";
+  "The CI-fix pass found no issues and the sticky already reflects a completed full review — leaving it in place";
 const MAX_SUGGESTION_LINES = 10;
 
 const countSuggestionLines = (text: string): number => text.split("\n").length;
@@ -256,8 +257,8 @@ const loadFindings = (path: string): FindingsLoadResult => {
       (candidate) => decodeFindings(candidate).kind === "ok",
     );
     if (recovered !== null) {
-      process.stderr.write(
-        `Warning: the review draft carried an invalid best-effort field (${recovered.stripped.join("/")}) — stripped it and used the rest; the pipeline re-stamps convergence\n`,
+      logLine(
+        `Warning: the review draft carried an invalid best-effort field (${recovered.stripped.join("/")}) — stripped it and used the rest; the pipeline re-stamps convergence`,
       );
       return withDraftUnfinishedChecks(raw, decodeFindings(recovered.doc));
     }
@@ -297,15 +298,13 @@ const loadTestReport = (path: string): TestSummary | undefined => {
   try {
     raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
   } catch (err) {
-    process.stderr.write(
-      `Warning: could not read test report at ${path}: ${errMsg(err)} — omitting test panel\n`,
-    );
+    logLine(`Warning: could not read test report at ${path}: ${errMsg(err)} — omitting test panel`);
     return undefined;
   }
   const decoded = TestSummaryCodec.decode(raw);
   if (decoded._tag === "Left") {
-    process.stderr.write(
-      `Warning: test report at ${path} does not match the expected shape — omitting test panel\n`,
+    logLine(
+      `Warning: test report at ${path} does not match the expected shape — omitting test panel`,
     );
     return undefined;
   }
@@ -320,8 +319,8 @@ export const loadClocDiff = (path: string): string | undefined => {
   try {
     raw = readFileSync(path, "utf-8");
   } catch (err) {
-    process.stderr.write(
-      `Warning: could not read cloc diff at ${path}: ${errMsg(err)} — omitting the cloc collapsible\n`,
+    logLine(
+      `Warning: could not read cloc diff at ${path}: ${errMsg(err)} — omitting the cloc collapsible`,
     );
     return undefined;
   }
@@ -393,13 +392,14 @@ const postInlineReview = async (
       // the PR review-less (issue #223).
       // An Actions annotation (::warning:: in the step output), not a GITHUB_OUTPUT key: the CLI
       // owns the loudness so every workflow copy and every pinned CLI version sees the degradation.
-      process.stderr.write(
-        `${annotationSafe(`::warning::the review-object POST on PR #${String(pr.prNumber)} failed (${errMsg(err)}) — the sticky carries the review, but no diff-anchored review object exists this round`)}\n`,
+      annotate(
+        "warning",
+        `the review-object POST on PR #${String(pr.prNumber)} failed (${errMsg(err)}) — the sticky carries the review, but no diff-anchored review object exists this round`,
       );
       return { url: undefined, posted: false, inlinePosted: 0, unposted: [] };
     }
-    process.stderr.write(
-      `${annotationSafe(`Warning: the batched inline review on PR #${String(pr.prNumber)} was rejected (${errMsg(err)}) — posting the review body-only, then each comment individually to keep the ones GitHub accepts (issue #57)`)}\n`,
+    logLine(
+      `Warning: the batched inline review on PR #${String(pr.prNumber)} was rejected (${errMsg(err)}) — posting the review body-only, then each comment individually to keep the ones GitHub accepts (issue #57)`,
     );
     let url: string | undefined;
     let posted = false;
@@ -410,8 +410,9 @@ const postInlineReview = async (
       // The body-only retry failed too — the individual comments still re-post, but no breadcrumb
       // review object exists this round; the caller gates the dismiss/minimize on `posted` (the
       // POST's success — an unparseable response still means the object exists) (issue #223).
-      process.stderr.write(
-        `${annotationSafe(`::warning::the body-only review retry on PR #${String(pr.prNumber)} failed (${errMsg(bodyErr)}) — individual comments still re-post, but no breadcrumb review object exists this round`)}\n`,
+      annotate(
+        "warning",
+        `the body-only review retry on PR #${String(pr.prNumber)} failed (${errMsg(bodyErr)}) — individual comments still re-post, but no breadcrumb review object exists this round`,
       );
     }
     const commentsEndpoint = [
@@ -431,8 +432,8 @@ const postInlineReview = async (
       } catch (e) {
         const finding = inDiff[i];
         if (finding) unposted.push(finding);
-        process.stderr.write(
-          `${annotationSafe(`Warning: inline comment on ${c.path}:${String(c.line)} rejected (${errMsg(e)}) — surfacing that finding in the sticky instead (issue #57)`)}\n`,
+        logLine(
+          `Warning: inline comment on ${c.path}:${String(c.line)} rejected (${errMsg(e)}) — surfacing that finding in the sticky instead (issue #57)`,
         );
       }
     }
@@ -796,7 +797,7 @@ const appendBestEffort = (path: string | undefined, label: string, body: string)
   try {
     appendFileSync(path, body);
   } catch (err) {
-    process.stderr.write(`Warning: could not write ${label}: ${errMsg(err)}\n`);
+    logLine(`Warning: could not write ${label}: ${errMsg(err)}`);
   }
 };
 
@@ -835,14 +836,12 @@ const upsertSticky = async (
 ): Promise<{ readonly id: number; readonly url: string | undefined } | null> => {
   if (existing !== null) {
     const patched = await patchComment(repo, existing.id, body, ghApi);
-    process.stderr.write(
-      `Updated sticky comment #${String(existing.id)} on PR #${String(prNumber)}\n`,
-    );
+    logLine(`Updated sticky comment #${String(existing.id)} on PR #${String(prNumber)}`);
     if (signal) writePostedSignal(true);
     return { id: existing.id, url: patched?.html_url };
   }
   const posted = await postComment(repo, prNumber, body, ghApi);
-  process.stderr.write(`Posted new sticky comment on PR #${String(prNumber)}\n`);
+  logLine(`Posted new sticky comment on PR #${String(prNumber)}`);
   if (signal && posted !== null) writePostedSignal(true);
   return posted ? { id: posted.id, url: posted.html_url } : null;
 };
@@ -900,8 +899,8 @@ const dismissReviews = async (
         JSON.stringify({ message: "Superseded by a new review for an updated commit." }),
       );
     } catch (err) {
-      process.stderr.write(
-        `Warning: failed to dismiss prior review #${String(id)} on PR #${String(prNumber)}: ${errMsg(err)}\n`,
+      logLine(
+        `Warning: failed to dismiss prior review #${String(id)} on PR #${String(prNumber)}: ${errMsg(err)}`,
       );
     }
   }
@@ -988,15 +987,15 @@ const listPriorBotCommentIds = async (
       `pr=${String(prNumber)}`,
     ]);
   } catch (err) {
-    process.stderr.write(
-      `Warning: could not list review threads to minimize stale comments on PR #${String(prNumber)}: ${errMsg(err)}\n`,
+    logLine(
+      `Warning: could not list review threads to minimize stale comments on PR #${String(prNumber)}: ${errMsg(err)}`,
     );
     return [];
   }
   const { ids, truncated } = priorBotCommentIds(raw, botLogin);
   if (truncated) {
-    process.stderr.write(
-      `Note: PR #${String(prNumber)} has more than 100 review threads — only the first 100 were scanned for stale bot comments\n`,
+    logLine(
+      `Note: PR #${String(prNumber)} has more than 100 review threads — only the first 100 were scanned for stale bot comments`,
     );
   }
   return ids;
@@ -1014,14 +1013,14 @@ const minimizeComments = async (
       await ghApi(["graphql", "-f", `query=${MINIMIZE_COMMENT_MUTATION}`, "-f", `id=${id}`]);
       minimized += 1;
     } catch (err) {
-      process.stderr.write(
-        `Warning: failed to minimize a stale review comment on PR #${String(prNumber)}: ${errMsg(err)}\n`,
+      logLine(
+        `Warning: failed to minimize a stale review comment on PR #${String(prNumber)}: ${errMsg(err)}`,
       );
     }
   }
   if (minimized > 0) {
-    process.stderr.write(
-      `Minimized ${String(minimized)} stale inline comment(s) from superseded reviews on PR #${String(prNumber)}\n`,
+    logLine(
+      `Minimized ${String(minimized)} stale inline comment(s) from superseded reviews on PR #${String(prNumber)}`,
     );
   }
 };
@@ -1068,13 +1067,13 @@ export const post = async (
   const candidates = await fetchPrCandidates(input.repo, input.headSha, ghApi);
   const resolution = resolvePr(candidates, input.headBranch);
   if (resolution.kind === "none") {
-    process.stderr.write(`No open PR for ${input.headSha} — nothing to post\n`);
+    logLine(`No open PR for ${input.headSha} — nothing to post`);
     writePostedSignal(false);
     process.exit(0);
   }
   if (resolution.kind === "not-open") {
-    process.stderr.write(
-      `PR #${String(resolution.prNumber)} for ${input.headSha} is not open (state: ${resolution.state}) — nothing to post\n`,
+    logLine(
+      `PR #${String(resolution.prNumber)} for ${input.headSha} is not open (state: ${resolution.state}) — nothing to post`,
     );
     writePostedSignal(false);
     process.exit(0);
@@ -1177,8 +1176,9 @@ export const post = async (
     }
     if (!warnedNoJsonUrl) {
       warnedNoJsonUrl = true;
-      process.stderr.write(
-        "::error::no --json-url was supplied and the existing sticky carries no findings marker to carry forward, so this comment names no findings artifact — the review's prose is intact but its machine channel is gone, and the next round cannot seed from it\n",
+      annotate(
+        "error",
+        "no --json-url was supplied and the existing sticky carries no findings marker to carry forward, so this comment names no findings artifact — the review's prose is intact but its machine channel is gone, and the next round cannot seed from it",
       );
     }
     return findingsMarkerPair(undefined, doc.convergence);
@@ -1191,9 +1191,9 @@ export const post = async (
   // TDZ ReferenceError and crashes the post (issue #151 review r4 — a real regression in r3). The
   // post-filter call sites log the drops themselves.
   const leaveInPlace = (message?: string): never => {
-    process.stderr.write(
+    logLine(
       message ??
-        "Review did not complete and the sticky already reflects a completed review — leaving it in place\n",
+        "Review did not complete and the sticky already reflects a completed review — leaving it in place",
     );
     // The preserved sticky IS the landed review — signal it, so a deliberate leave never reads as
     // never-posted and never rides the exit-0 fallback.
@@ -1207,8 +1207,8 @@ export const post = async (
   // count, never the deduped entry list (issue #151 review r7).
   const logAnsweredDrops = (): void => {
     if (droppedCount > 0) {
-      process.stderr.write(
-        `${String(droppedCount)} verbatim re-raise(s) of answered findings or systemic problems were treated as answered — the preserved sticky shows each one\n`,
+      logLine(
+        `${String(droppedCount)} verbatim re-raise(s) of answered findings or systemic problems were treated as answered — the preserved sticky shows each one`,
       );
     }
   };
@@ -1411,8 +1411,8 @@ export const post = async (
       ? parseDialogueMarker(existingSticky.body)
       : { entries: [], undecoded: [], skipped: 0 };
   if (priorDialogue.skipped > 0) {
-    process.stderr.write(
-      `Warning: ${String(priorDialogue.skipped)} entry(ies) of the prior sticky's dialogue state did not decode — carried unread\n`,
+    logLine(
+      `Warning: ${String(priorDialogue.skipped)} entry(ies) of the prior sticky's dialogue state did not decode — carried unread`,
     );
   }
   // The dialogue advances only on a completed full-review round; any other post carries it as is.
@@ -1457,8 +1457,8 @@ export const post = async (
       RulingCodec.is(answer.disposition) && Number.isNaN(Date.parse(answer.created_at ?? "")),
   ).length;
   if (unorderedRulings > 0) {
-    process.stderr.write(
-      `Warning: ${String(unorderedRulings)} maintainer ruling(s) carry no readable time, so they cannot be ordered against the other answers — not applied\n`,
+    logLine(
+      `Warning: ${String(unorderedRulings)} maintainer ruling(s) carry no readable time, so they cannot be ordered against the other answers — not applied`,
     );
   }
   const allClosures = closingResponses(allAnswers, isTrustedResponse);
@@ -1500,8 +1500,8 @@ export const post = async (
   const answeredPrior =
     priorForAnswers === null ? null : resolveTolerantFindings(priorForAnswers.value);
   if (priorForAnswers !== null && answeredPrior === null) {
-    process.stderr.write(
-      `Warning: ${String(closures.length)} maintainer answer(s) close prior findings, but the prior review's findings did not resolve — no re-raise is treated as answered\n`,
+    logLine(
+      `Warning: ${String(closures.length)} maintainer answer(s) close prior findings, but the prior review's findings did not resolve — no re-raise is treated as answered`,
     );
   }
   const answeredRegistry = answeredRegistryFrom(closures, answeredPrior);
@@ -1510,8 +1510,8 @@ export const post = async (
   const unboundClosureCount =
     answeredPrior === null ? 0 : closures.filter((closure) => !boundIds.has(closure.id)).length;
   if (unboundClosureCount > 0) {
-    process.stderr.write(
-      `Warning: ${String(unboundClosureCount)} maintainer answer(s) name nothing the prior review reported — they close nothing this round\n`,
+    logLine(
+      `Warning: ${String(unboundClosureCount)} maintainer answer(s) name nothing the prior review reported — they close nothing this round`,
     );
   }
   // A contested item is argued under its own section, so no answer drops or annotates it. An
@@ -2009,13 +2009,11 @@ export const post = async (
       lostSized.shedCount === 0 ? lostSized.body : lostRender({ strays: visibleFindings }),
     );
     if (inlineRequested) {
-      process.stderr.write(
-        "Warning: inline: true was requested, but the result envelope is missing — inline comments cannot be built; the findings are in the sticky and the run summary instead\n",
+      logLine(
+        "Warning: inline: true was requested, but the result envelope is missing — inline comments cannot be built; the findings are in the sticky and the run summary instead",
       );
     }
-    process.stderr.write(
-      "Result envelope missing or malformed — posted sticky summary without usage/cost data\n",
-    );
+    logLine("Result envelope missing or malformed — posted sticky summary without usage/cost data");
     process.exit(0);
   }
 
@@ -2053,7 +2051,7 @@ export const post = async (
     hasFindingsMarker(existingSticky.body)
   ) {
     leaveInPlace(
-      "no --json-url was supplied and the existing sticky still carries the prior findings document's marker (embedded or link) — leaving it in place rather than severing the seed chain\n",
+      "no --json-url was supplied and the existing sticky still carries the prior findings document's marker (embedded or link) — leaving it in place rather than severing the seed chain",
     );
   }
 
@@ -2094,8 +2092,8 @@ export const post = async (
     : { comments: [], strays: visibleFindings, inDiff: [] };
   const { comments, longFiles } = checkLongSuggestions(rawComments);
   for (const wf of longFiles) {
-    process.stderr.write(
-      `Warning: suggestion in ${wf} exceeds ${String(MAX_SUGGESTION_LINES)} lines — omitted from inline to avoid 422\n`,
+    logLine(
+      `Warning: suggestion in ${wf} exceeds ${String(MAX_SUGGESTION_LINES)} lines — omitted from inline to avoid 422`,
     );
   }
 
@@ -2287,14 +2285,14 @@ export const post = async (
     inDiff,
     ghApi,
   );
-  process.stderr.write(
+  logLine(
     reviewObjectPosted
       ? inlineRequested
-        ? `Posted a review with ${String(inlinePosted)} inline comment(s) on PR #${String(prNumber)}\n`
-        : `Posted a body-only review on PR #${String(prNumber)}; the findings are in the sticky\n`
+        ? `Posted a review with ${String(inlinePosted)} inline comment(s) on PR #${String(prNumber)}`
+        : `Posted a body-only review on PR #${String(prNumber)}; the findings are in the sticky`
       : inlinePosted > 0
-        ? `No review object posted this round on PR #${String(prNumber)}, but ${String(inlinePosted)} inline comment(s) anchored — the sticky carries the review\n`
-        : `No review object posted this round on PR #${String(prNumber)} — the sticky carries the review\n`,
+        ? `No review object posted this round on PR #${String(prNumber)}, but ${String(inlinePosted)} inline comment(s) anchored — the sticky carries the review`
+        : `No review object posted this round on PR #${String(prNumber)} — the sticky carries the review`,
   );
 
   // The dismiss and minimize are gated on a BREADCRUMB review being POSTED this round: when the
@@ -2355,18 +2353,14 @@ export const post = async (
         );
         if (terminalPatch.length <= STICKY_CHAR_LIMIT) {
           await patchComment(input.repo, stickyRef.id, terminalPatch, ghApi);
-          process.stderr.write(
-            `Updated sticky comment #${String(stickyRef.id)} to reflect the review\n`,
-          );
+          logLine(`Updated sticky comment #${String(stickyRef.id)} to reflect the review`);
         } else {
-          process.stderr.write(
-            `Warning: the terminal sticky patch exceeds GitHub's comment limit — the sticky stands; the run summary carries the review\n`,
+          logLine(
+            `Warning: the terminal sticky patch exceeds GitHub's comment limit — the sticky stands; the run summary carries the review`,
           );
         }
       } catch (err) {
-        process.stderr.write(
-          `Warning: failed to update the terminal sticky after the review: ${errMsg(err)}\n`,
-        );
+        logLine(`Warning: failed to update the terminal sticky after the review: ${errMsg(err)}`);
       }
     } else {
       // The patch re-sizes against the same limit: its additions (the disposition, the immune
@@ -2393,12 +2387,12 @@ export const post = async (
       const patchSized = sizeSticky(patchRenderAt, strays.length, 0);
       try {
         if (patchSized.terminal) {
-          process.stderr.write(
+          logLine(
             `Warning: the final sticky patch still exceeds GitHub's comment limit — the sticky stands as posted${
               summaryAvailable
                 ? "; the whole review (rejected findings included) is in the run summary"
                 : ""
-            }\n`,
+            }`,
           );
         } else {
           await patchComment(
@@ -2407,14 +2401,10 @@ export const post = async (
             withShedNote(patchSized.body, patchSized.shedCount, findingsMarker),
             ghApi,
           );
-          process.stderr.write(
-            `Updated sticky comment #${String(stickyRef.id)} to reflect the review\n`,
-          );
+          logLine(`Updated sticky comment #${String(stickyRef.id)} to reflect the review`);
         }
       } catch (err) {
-        process.stderr.write(
-          `Warning: failed to update the sticky summary after the review: ${errMsg(err)}\n`,
-        );
+        logLine(`Warning: failed to update the sticky summary after the review: ${errMsg(err)}`);
       }
     }
   }
@@ -2523,9 +2513,7 @@ export const announce = async (input: AnnounceInput, ghApi: GhApi = runGhApi): P
   const candidates = await fetchPrCandidates(input.repo, input.headSha, ghApi);
   const resolution = resolvePr(candidates, input.headBranch);
   if (resolution.kind !== "open") {
-    process.stderr.write(
-      `No open PR for ${input.headSha} — nothing to announce (${resolution.kind})\n`,
-    );
+    logLine(`No open PR for ${input.headSha} — nothing to announce (${resolution.kind})`);
     return;
   }
   const existing = await findBotComment(
@@ -2546,9 +2534,7 @@ export const announce = async (input: AnnounceInput, ghApi: GhApi = runGhApi): P
     parseReviewComplete(existing.body) &&
     parseReviewedSha(existing.body) === input.headSha.toLowerCase()
   ) {
-    process.stderr.write(
-      `Sticky already reflects a completed review of ${input.headSha} — leaving it in place\n`,
-    );
+    logLine(`Sticky already reflects a completed review of ${input.headSha} — leaving it in place`);
     return;
   }
   await upsertSticky(
@@ -2613,9 +2599,7 @@ export const reportIncomplete = async (
   const candidates = await fetchPrCandidates(input.repo, input.headSha, ghApi);
   const resolution = resolvePr(candidates, input.headBranch);
   if (resolution.kind !== "open") {
-    process.stderr.write(
-      `No open PR for ${input.headSha} — nothing to report (${resolution.kind})\n`,
-    );
+    logLine(`No open PR for ${input.headSha} — nothing to report (${resolution.kind})`);
     return;
   }
   const existing = await findBotComment(
@@ -2626,7 +2610,7 @@ export const reportIncomplete = async (
     ghApi,
   );
   if (existing !== null && parseReviewComplete(existing.body)) {
-    process.stderr.write(`Sticky already reflects a completed review — leaving it in place\n`);
+    logLine(`Sticky already reflects a completed review — leaving it in place`);
     return;
   }
   // The sticky exists but is NOT this run's own placeholder — it belongs to a superseding run whose
@@ -2636,7 +2620,7 @@ export const reportIncomplete = async (
   // that overwriting is safe. The run id is matched with a non-digit boundary so a successor whose
   // numeric run id has this one as a prefix (123 vs 1234) is not mistaken for this run.
   if (existing !== null && !bodyRefsRun(existing.body, input.runUrl)) {
-    process.stderr.write(`Sticky belongs to another run — leaving it in place\n`);
+    logLine(`Sticky belongs to another run — leaving it in place`);
     return;
   }
   // Looked up only now: the guards above already leave every sticky this run does not own.
@@ -2645,7 +2629,7 @@ export const reportIncomplete = async (
       ? null
       : await supersedingRun(input, candidates, resolution.prNumber, ghApi);
   if (superseded !== null) {
-    process.stderr.write(`Treating this run as superseded (${superseded})\n`);
+    logLine(`Treating this run as superseded (${superseded})`);
   }
   // A CANCELLED run with NO placeholder at all (cancelled before its announce, or a manual cancel with
   // nothing ever posted) must not CREATE a lone "superseded" sticky — nothing superseded it. Only a
@@ -2653,10 +2637,10 @@ export const reportIncomplete = async (
   // will post its own review, so a missing sticky is not a gap — and a detected-superseded run with
   // no sticky leaves it to that run rather than post a failure notice SPEC §4.3 forbids.
   if ((input.cancelled === true || superseded !== null) && existing === null) {
-    process.stderr.write(
+    logLine(
       input.cancelled === true
-        ? `Cancelled review has no sticky to supersede — leaving it absent\n`
-        : `Superseded review has no sticky — leaving it to the superseding run\n`,
+        ? `Cancelled review has no sticky to supersede — leaving it absent`
+        : `Superseded review has no sticky — leaving it to the superseding run`,
     );
     return;
   }

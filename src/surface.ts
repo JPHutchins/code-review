@@ -2,6 +2,7 @@
 // must agree on: severity→emoji, the machine-readable findings-json marker, and patch→suggestion
 // projection. Pure.
 
+import { annotate } from "./log.js";
 import {
   ConvergenceCodec,
   DEFAULT_SCHEMA_VERSION,
@@ -144,8 +145,9 @@ export const findingPointer = (
     const identity = `${finding.path}:${String(finding.start_line)}`;
     if (!warnedValveFindings.has(identity)) {
       warnedValveFindings.add(identity);
-      process.stderr.write(
-        `::warning::the finding at ${identity} has a payload past the inline comment limit and no --json-url was supplied to name the artifact — the comment carries no findings marker\n`,
+      annotate(
+        "warning",
+        `the finding at ${identity} has a payload past the inline comment limit and no --json-url was supplied to name the artifact — the comment carries no findings marker`,
       );
     }
     return "";

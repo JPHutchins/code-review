@@ -154,7 +154,10 @@ describe("decideCancelledAction — issue #139", () => {
 describe("checkRun", () => {
   it("POSTs a new in_progress check on the head sha when none exists", async () => {
     const { calls, ghApi } = capture();
-    await checkRun({ repo: "o/r", headSha: "abc", intent: "in_progress", runUrl: "u" }, ghApi);
+    await checkRun(
+      { repo: "o/r", headSha: "abc", intent: "in_progress", runUrl: "u", runAttempt: 1 },
+      ghApi,
+    );
     const write = calls.find((c) => c.args.includes("POST"));
     expect(write?.args).toContain("repos/o/r/check-runs");
     const body = JSON.parse(write?.stdin ?? "{}") as Record<string, unknown>;
@@ -163,7 +166,10 @@ describe("checkRun", () => {
 
   it("a failure check blames no job, since finalize also files one when only the comment job died", async () => {
     const { calls, ghApi } = capture();
-    await checkRun({ repo: "o/r", headSha: "abc", intent: "failure", runUrl: "u" }, ghApi);
+    await checkRun(
+      { repo: "o/r", headSha: "abc", intent: "failure", runUrl: "u", runAttempt: 1 },
+      ghApi,
+    );
     const body = JSON.parse(calls.find((c) => c.args.includes("POST"))?.stdin ?? "{}") as {
       output?: { summary?: string };
     };
@@ -177,7 +183,13 @@ describe("checkRun", () => {
   it("settles a superseded run's failure as cancelled — a newer run's check is on the head", async () => {
     const { calls, ghApi } = capture(jsonLines([openCheck(1, "123"), openCheck(2, "124")]));
     await checkRun(
-      { repo: "o/r", headSha: "abc", intent: "failure", runUrl: "https://g/actions/runs/123" },
+      {
+        repo: "o/r",
+        headSha: "abc",
+        intent: "failure",
+        runUrl: "https://g/actions/runs/123",
+        runAttempt: 1,
+      },
       ghApi,
     );
     const patch = calls.find((c) => c.args.includes("PATCH"));
@@ -194,7 +206,13 @@ describe("checkRun", () => {
   it("makes no write call when the decision is a no-op (already-neutral owned check)", async () => {
     const { calls, ghApi } = capture(jsonLines([doneCheck(1, "123", "neutral")]));
     await checkRun(
-      { repo: "o/r", headSha: "abc", intent: "neutral", runUrl: "https://g/actions/runs/123" },
+      {
+        repo: "o/r",
+        headSha: "abc",
+        intent: "neutral",
+        runUrl: "https://g/actions/runs/123",
+        runAttempt: 1,
+      },
       ghApi,
     );
     expect(calls.some((c) => c.args.includes("POST") || c.args.includes("PATCH"))).toBe(false);
@@ -203,7 +221,13 @@ describe("checkRun", () => {
   it("makes no write call when a cancelled run owns no check", async () => {
     const { calls, ghApi } = capture();
     await checkRun(
-      { repo: "o/r", headSha: "abc", intent: "cancelled", runUrl: "https://g/actions/runs/123" },
+      {
+        repo: "o/r",
+        headSha: "abc",
+        intent: "cancelled",
+        runUrl: "https://g/actions/runs/123",
+        runAttempt: 1,
+      },
       ghApi,
     );
     expect(calls.some((c) => c.args.includes("POST") || c.args.includes("PATCH"))).toBe(false);
@@ -211,18 +235,27 @@ describe("checkRun", () => {
 });
 
 describe("supersededOnHead", () => {
-  const check = (runId: string | null): ExistingCheck => openCheck(1, runId);
   const runUrl = "https://g/actions/runs/123";
 
   it("is true only when a check names a newer run", () => {
-    expect(supersededOnHead([check("124")], runUrl)).toBe(true);
-    expect(supersededOnHead([check("123"), check("99")], runUrl)).toBe(false);
-    expect(supersededOnHead([check(null)], runUrl)).toBe(false);
-    expect(supersededOnHead([], runUrl)).toBe(false);
+    expect(supersededOnHead([openCheck(1, "124")], runUrl, 1)).toBe(true);
+    expect(supersededOnHead([openCheck(1, "123"), openCheck(1, "99")], runUrl, 1)).toBe(false);
+    expect(supersededOnHead([openCheck(1, null)], runUrl, 1)).toBe(false);
+    expect(supersededOnHead([], runUrl, 1)).toBe(false);
   });
 
   it("compares run ids as numbers, not strings (1000 is newer than 999)", () => {
-    expect(supersededOnHead([check("1000")], "https://g/actions/runs/999")).toBe(true);
+    expect(supersededOnHead([openCheck(1, "1000")], "https://g/actions/runs/999", 1)).toBe(true);
+  });
+
+  it.each([
+    ["a running review", openCheck(2, "124"), true, true],
+    ["a completed review", doneCheck(2, "124", "neutral"), true, false],
+    ["a review that failed", doneCheck(2, "124", "failure"), false, false],
+    ["a review that was cancelled", doneCheck(2, "124", "cancelled"), false, false],
+  ])("takes %s of a newer run as evidence, by attempt", (_case, check, first, rerun) => {
+    expect(supersededOnHead([check], runUrl, 1)).toBe(first);
+    expect(supersededOnHead([check], runUrl, 2)).toBe(rerun);
   });
 });
 
@@ -249,7 +282,7 @@ describe("check ownership — the run id GitHub keeps", () => {
   it("owns no check by another app's bare numeric external_id", () => {
     const otherApp: ExistingCheck = { ...openCheck(9, null), externalId: "123" };
     expect(decideCancelledAction([otherApp], runUrl).kind).toBe("noop");
-    expect(supersededOnHead([{ ...otherApp, externalId: "999" }], runUrl)).toBe(false);
+    expect(supersededOnHead([{ ...otherApp, externalId: "999" }], runUrl, 1)).toBe(false);
   });
 
   it("lets a failure and a cancellation replace each other on the run's own check", () => {
@@ -306,7 +339,10 @@ describe("check ownership — the run id GitHub keeps", () => {
 
   it("stamps the run into external_id on create, and lists one page of the checks of every state under the name it creates", async () => {
     const { calls, ghApi } = capture();
-    await checkRun({ repo: "o/r", headSha: "abc", intent: "in_progress", runUrl }, ghApi);
+    await checkRun(
+      { repo: "o/r", headSha: "abc", intent: "in_progress", runUrl, runAttempt: 1 },
+      ghApi,
+    );
     const listing = new URL(`https://api.github.com/${calls[0]?.args[0] ?? ""}`).searchParams;
     expect(listing.get("filter")).toBe("all");
     expect(listing.get("per_page")).toBe("100");

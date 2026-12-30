@@ -2584,6 +2584,7 @@ export interface ReportIncompleteInput extends AnnounceInput {
   // Issue #139: this run was CANCELLED by a superseding run on the same branch — post the
   // informational "superseded" sticky instead of the failure notice.
   readonly cancelled?: boolean;
+  readonly runAttempt: number;
 }
 
 // The human-readable half of failure attribution (the check-run is the machine half): a review that
@@ -2674,7 +2675,11 @@ const supersedingRun = async (
     return `the PR's head moved to ${prHead.slice(0, 7)}`;
   }
   try {
-    return supersededOnHead(await fetchChecks(input.repo, input.headSha, ghApi), input.runUrl)
+    return supersededOnHead(
+      await fetchChecks(input.repo, input.headSha, ghApi),
+      input.runUrl,
+      input.runAttempt,
+    )
       ? "a newer run opened a check on this head"
       : null;
   } catch {

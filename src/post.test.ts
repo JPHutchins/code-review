@@ -5,7 +5,7 @@ import { writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { GhApi, PostInput, AnnounceInput } from "./post.js";
+import type { GhApi, PostInput, AnnounceInput, ReportIncompleteInput } from "./post.js";
 import {
   post,
   announce,
@@ -3675,6 +3675,10 @@ const mkAnnounceInput = (overrides: Partial<AnnounceInput> = {}): AnnounceInput 
   ...overrides,
 });
 
+const mkIncompleteInput = (
+  overrides: Partial<ReportIncompleteInput> = {},
+): ReportIncompleteInput => ({ ...mkAnnounceInput(), runAttempt: 1, ...overrides });
+
 const AGENTS_DIRECTIVE = AGENTS_STOP_DIRECTIVE;
 const FINDINGS_MARKER = "<!-- code-review:findings-json;base64 eyJhIjoxfQ== -->";
 const REVIEWED_SHA_MARKER = `<!-- reviewed-sha: ${"a".repeat(40)} -->`;
@@ -3933,7 +3937,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       },
     ]);
 
-    await reportIncomplete(mkAnnounceInput(), api);
+    await reportIncomplete(mkIncompleteInput(), api);
 
     const postCall = calls().find(
       (c) =>
@@ -3969,7 +3973,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
         { match: commentsMatch, response: commentRow(999, ownPlaceholder) },
         { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
       ]);
-      await reportIncomplete(mkAnnounceInput({ runUrl }), api);
+      await reportIncomplete(mkIncompleteInput({ runUrl }), api);
       const patch = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
       return (JSON.parse(patch!.stdin!) as CommentBody).body;
     };
@@ -3998,7 +4002,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
         },
         { match: commentsMatch, response: "" },
       ]);
-      await reportIncomplete(mkAnnounceInput({ runUrl }), api);
+      await reportIncomplete(mkIncompleteInput({ runUrl }), api);
       expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     });
 
@@ -4015,7 +4019,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
           response: commentRow(999, ownPlaceholder.replace("/runs/12345", "/runs/12399")),
         },
       ]);
-      await reportIncomplete(mkAnnounceInput({ runUrl }), api);
+      await reportIncomplete(mkIncompleteInput({ runUrl }), api);
       expect(calls().some((c) => c.args[0]?.includes("/check-runs") ?? false)).toBe(false);
       expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     });
@@ -4043,7 +4047,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
     ]);
 
-    await reportIncomplete(mkAnnounceInput({ runUrl }), api);
+    await reportIncomplete(mkIncompleteInput({ runUrl }), api);
 
     const patchCall = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
     const body = (JSON.parse(patchCall!.stdin!) as CommentBody).body;
@@ -4067,7 +4071,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     await reportIncomplete(
-      mkAnnounceInput({ runUrl: "https://github.com/owner/repo/actions/runs/12345" }),
+      mkIncompleteInput({ runUrl: "https://github.com/owner/repo/actions/runs/12345" }),
       api,
     );
 
@@ -4089,7 +4093,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     ]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await reportIncomplete(mkAnnounceInput(), api);
+    await reportIncomplete(mkIncompleteInput(), api);
 
     expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("already reflects a completed"));
@@ -4109,7 +4113,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
     ]);
 
-    await reportIncomplete({ ...mkAnnounceInput({ runUrl }), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ runUrl, cancelled: true }), api);
 
     const patchCall = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
     const body = (JSON.parse(patchCall!.stdin!) as CommentBody).body;
@@ -4132,7 +4136,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const { api, calls } = mkMockGhApi([openPr, { match: commentsMatch, response: "" }]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await reportIncomplete({ ...mkAnnounceInput(), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ cancelled: true }), api);
 
     expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("no sticky to supersede"));
@@ -4156,7 +4160,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
       { match: (a) => a[0] === "repos/owner/repo/issues/comments/999", response: "" },
     ]);
 
-    await reportIncomplete({ ...mkAnnounceInput({ runUrl }), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ runUrl, cancelled: true }), api);
 
     const patchCall = calls().find((c) => c.args[0] === "repos/owner/repo/issues/comments/999");
     const body = (JSON.parse(patchCall!.stdin!) as CommentBody).body;
@@ -4180,10 +4184,10 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     await reportIncomplete(
-      {
-        ...mkAnnounceInput({ runUrl: "https://github.com/owner/repo/actions/runs/12345" }),
+      mkIncompleteInput({
+        runUrl: "https://github.com/owner/repo/actions/runs/12345",
         cancelled: true,
-      },
+      }),
       api,
     );
 
@@ -4207,10 +4211,10 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     await reportIncomplete(
-      {
-        ...mkAnnounceInput({ runUrl: "https://github.com/owner/repo/actions/runs/123" }),
+      mkIncompleteInput({
+        runUrl: "https://github.com/owner/repo/actions/runs/123",
         cancelled: true,
-      },
+      }),
       api,
     );
 
@@ -4232,7 +4236,7 @@ describe("reportIncomplete — failed/cancelled review sticky", () => {
     ]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
-    await reportIncomplete({ ...mkAnnounceInput(), cancelled: true }, api);
+    await reportIncomplete(mkIncompleteInput({ cancelled: true }), api);
 
     expect(calls().some((c) => c.args.includes("--input"))).toBe(false);
     expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("already reflects a completed"));

@@ -2013,6 +2013,9 @@ const announceCmd = defineCommand({
   },
 });
 
+const currentRunAttempt = (): number =>
+  Number(/^[1-9]\d*$/.exec(process.env["GITHUB_RUN_ATTEMPT"] ?? "")?.[0] ?? 1);
+
 const isCheckIntent = (s: string): s is CheckIntent =>
   s === "in_progress" || s === "neutral" || s === "failure" || s === "cancelled";
 
@@ -2056,6 +2059,7 @@ const checkRunCmd = defineCommand({
       headSha: args["head-sha"],
       intent: args.status,
       runUrl: args["run-url"],
+      runAttempt: currentRunAttempt(),
     }).catch((err: unknown) => {
       annotate(
         "warning",
@@ -2106,6 +2110,7 @@ const reportIncompleteCmd = defineCommand({
       runUrl: args["run-url"],
       headBranch: args["head-branch"],
       cancelled: args.cancelled,
+      runAttempt: currentRunAttempt(),
     }).catch((err: unknown) => {
       annotate(
         "warning",

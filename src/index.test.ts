@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { spawnSync } from "node:child_process";
-import { legacyEmbeddedMarker, runCli } from "./test-util.js";
+import { doneCheck, jsonLines, legacyEmbeddedMarker, openCheck, runCli } from "./test-util.js";
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -3065,6 +3065,65 @@ describe("parse-command — a head it cannot resolve fails the gate, never a qui
       process.exitCode = undefined;
       rmSync(bin, { recursive: true, force: true });
     }
+  });
+});
+
+describe("GITHUB_RUN_ATTEMPT tells a re-run from a run that a newer completed review took over", () => {
+  const headSha = "a".repeat(40);
+  const runUrl = "https://github.com/o/r/actions/runs/123";
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const written = async (command: readonly string[], attempt: string | undefined) => {
+    const answers = {
+      checks: jsonLines([doneCheck(2, "124", "neutral"), openCheck(1, "123")]),
+      pulls: jsonLines([{ number: 42, state: "open", headRef: "f", headSha }]),
+      comments: jsonLines([
+        {
+          id: 9,
+          user: "github-actions[bot]",
+          created_at: "2026-09-01T00:00:00Z",
+          html_url: "https://github.com/o/r/pull/42#issuecomment-9",
+          body: `<!-- code-review -->\n\nCode review in progress ${runUrl}`,
+        },
+      ]),
+    };
+    Object.entries(answers).forEach(([name, answer]) => {
+      writeFileSync(join(tmpDir, name), answer);
+    });
+    writeFileSync(
+      join(tmpDir, "gh"),
+      `#!/bin/sh
+cd "${tmpDir}"
+case "$*" in
+  *--input*) cat > written; echo '{}' ;;
+  *check-runs*) cat checks ;;
+  */pulls*) cat pulls ;;
+  */comments*) cat comments ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${tmpDir}:${process.env["PATH"] ?? ""}`);
+    vi.stubEnv("GITHUB_RUN_ATTEMPT", attempt);
+    await runCli([...command, "--repo", "o/r", "--head-sha", headSha, "--run-url", runUrl]);
+    return readFileSync(join(tmpDir, "written"), "utf-8");
+  };
+
+  it.each([
+    ["2", "Code review did not complete", "failure"],
+    ["1", "Code review superseded", "cancelled"],
+    [undefined, "Code review superseded", "cancelled"],
+    ["", "Code review superseded", "cancelled"],
+    ["second", "Code review superseded", "cancelled"],
+  ])("attempt %j writes %j and settles %j", async (attempt, title, conclusion) => {
+    expect(await written(["report-incomplete"], attempt)).toContain(title);
+    expect(JSON.parse(await written(["check-run", "failure"], attempt))).toMatchObject({
+      conclusion,
+      output: { title },
+    });
   });
 });
 

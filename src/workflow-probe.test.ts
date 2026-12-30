@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { parse as parseYaml } from "yaml";
-import { allWorkflows, readRepoFile } from "./test-util.js";
+import { parsedWorkflows, readRepoFile, stepsOf, type Workflow } from "./test-util.js";
 import { readPackageVersion } from "./index.js";
 
 // The capability probes (seed_accepts/post_accepts) live as inline bash in the workflows, and their
@@ -24,24 +23,18 @@ import { readPackageVersion } from "./index.js";
 // install that `npx -y` reused) and were deleted — never verify package output through npx; run
 // the tarball's dist.
 
-const workflowTexts = (): readonly string[] => allWorkflows().map(readRepoFile);
+const WORKFLOWS = parsedWorkflows();
 
-const stepScripts = (text: string): readonly string[] => {
-  const doc = parseYaml(text) as {
-    jobs?: Record<string, { steps?: Array<{ run?: string }> }>;
-  };
-  return Object.values(doc.jobs ?? {}).flatMap((job) =>
-    (job.steps ?? []).flatMap((s) => (s.run !== undefined ? [s.run] : [])),
-  );
-};
+const stepScripts = (workflow: Workflow): readonly string[] =>
+  stepsOf(workflow).flatMap(({ run }) => (run !== undefined ? [run] : []));
 
 // The functions are deliberately ONE-LINE definitions so this extraction stays exact. The
 // word-boundary anchor keeps a comment or echo mentioning a probe name from being extracted first.
 const FN_RE = /\b(seed_accepts|post_accepts)\(\) \{ [^}]* \}/g;
 
 const probeSites = (): readonly { name: "seed_accepts" | "post_accepts"; fn: string }[] => {
-  const sites = workflowTexts().flatMap((text) =>
-    stepScripts(text).flatMap((script) =>
+  const sites = Object.values(WORKFLOWS).flatMap((workflow) =>
+    stepScripts(workflow).flatMap((script) =>
       [...script.matchAll(FN_RE)].map((m) => ({
         name: m[1] as "seed_accepts" | "post_accepts",
         fn: m[0],
@@ -138,33 +131,24 @@ describe("workflow capability probes (issue #233 r2)", () => {
     const expected = readPackageVersion();
     // Pins may be declared at any env level (this repo already uses step-level env for other
     // pins), so collect every site with its address — a drift names the workflow AND the level.
-    const pinSites = allWorkflows().flatMap((path) => {
-      const doc = parseYaml(readRepoFile(path)) as {
-        env?: { CODE_REVIEW_VERSION?: unknown };
-        jobs?: Record<
-          string,
-          {
-            env?: { CODE_REVIEW_VERSION?: unknown };
-            steps?: Array<{ env?: { CODE_REVIEW_VERSION?: unknown } }>;
-          }
-        >;
-      };
-      const found: { readonly address: string; readonly value: unknown }[] = [];
-      if (doc.env?.CODE_REVIEW_VERSION !== undefined)
-        found.push({ address: "env", value: doc.env.CODE_REVIEW_VERSION });
-      for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
-        if (job.env?.CODE_REVIEW_VERSION !== undefined)
-          found.push({ address: `${jobName}.env`, value: job.env.CODE_REVIEW_VERSION });
-        (job.steps ?? []).forEach((step, stepIndex) => {
-          if (step.env?.CODE_REVIEW_VERSION !== undefined)
-            found.push({
-              address: `${jobName}.steps[${String(stepIndex)}].env`,
-              value: step.env.CODE_REVIEW_VERSION,
-            });
-        });
-      }
-      return found.map((site) => ({ path, ...site }));
-    });
+    const pinSites = Object.entries(WORKFLOWS).flatMap(([path, { env, jobs }]) =>
+      [
+        { address: "env", env },
+        ...Object.entries(jobs).flatMap(([jobName, job]) => [
+          { address: `${jobName}.env`, env: job.env },
+          ...job.steps.map((step, stepIndex) => ({
+            address: `${jobName}.steps[${String(stepIndex)}].env`,
+            env: step.env,
+          })),
+        ]),
+      ]
+        .map((site) => ({
+          path,
+          address: site.address,
+          value: site.env?.["CODE_REVIEW_VERSION"],
+        }))
+        .filter(({ value }) => value !== undefined),
+    );
     expect(pinSites.length).toBeGreaterThan(0);
     // String() comparison plus the raw JSON in the failure: a YAML numeric retype (an unquoted
     // `1.0` pin parsing as the number 1) fails with the site named, not a bare boolean.
@@ -205,10 +189,11 @@ describe("workflow capability probes (issue #233 r2)", () => {
   // against an uncaptured help. Pin the concrete invariants that failed (issue #236 r3). Scoped to
   // the workflow files that DEFINE the probes, whatever future file that is (issue #238 r2).
   it("covers every probe call site with its help-capture condition", () => {
-    const probeWorkflows = workflowTexts().filter((t) => /seed_accepts\(\) \{/.test(t));
+    const probeWorkflows = Object.values(WORKFLOWS)
+      .map(stepScripts)
+      .filter((scripts) => scripts.some((script) => /seed_accepts\(\) \{/.test(script)));
     expect(probeWorkflows.length).toBeGreaterThanOrEqual(2);
-    for (const text of probeWorkflows) {
-      const scripts = stepScripts(text);
+    for (const scripts of probeWorkflows) {
       const postCapture = scripts.find((s) =>
         s.includes('POST_HELP="$(NO_COLOR=1 code-review post --help'),
       );
@@ -234,11 +219,8 @@ describe("workflow capability probes (issue #233 r2)", () => {
       expect(gateOf(postCapture!, 'POST_HELP="$(NO_COLOR=1')).toContain("$NIT_VISIBILITY_FLOOR");
       expect(gateOf(postCapture!, 'POST_HELP="$(NO_COLOR=1')).toContain("$REVIEW_ROUTE");
       expect(gateOf(postCapture!, 'POST_HELP="$(NO_COLOR=1')).toContain("findings/cloc-diff.txt");
-      // $INLINE gates the reusable's --inline pass (a caller input); the example copy passes no
-      // inline flag, so its gate intentionally omits the term (documented at its capture site).
-      if (text.includes("$INLINE")) {
-        expect(gateOf(postCapture!, 'POST_HELP="$(NO_COLOR=1')).toContain("$INLINE");
-      }
+      // $INLINE is a term of the gate in both copies; only the reusable also passes --inline on it.
+      expect(gateOf(postCapture!, 'POST_HELP="$(NO_COLOR=1')).toContain("$INLINE");
       // The seed side captures on a real prior, in either channel.
       expect(gateOf(seedCapture!, 'SEED_HELP="$(NO_COLOR=1')).toContain("$HAS_PRIOR");
       expect(gateOf(seedCapture!, 'SEED_HELP="$(NO_COLOR=1')).toContain("$HAS_PRIOR_FINDINGS");

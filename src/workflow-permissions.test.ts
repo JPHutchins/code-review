@@ -74,7 +74,7 @@ const missingGrants = (granted: PermissionSet, required: PermissionSet): readonl
     .filter(([scope, access]) => rankOf(granted.get(scope)) < rankOf(access))
     .map(([scope, access]) => `${scope}: ${access} (granted ${granted.get(scope) ?? "none"})`);
 
-type CallSite = { readonly path: string; readonly missing: readonly string[] };
+type CallSite = { readonly path: string; readonly missing: () => readonly string[] };
 
 const callSites = (): readonly CallSite[] =>
   Object.entries(WORKFLOWS).flatMap(([path, workflow]) => {
@@ -83,7 +83,7 @@ const callSites = (): readonly CallSite[] =>
       const callee = calledReusable(job);
       return callee === null
         ? []
-        : [{ path, missing: missingGrants(grantedTo(workflow, job), requiredBy(callee)) }];
+        : [{ path, missing: () => missingGrants(grantedTo(workflow, job), requiredBy(callee)) }];
     });
   });
 
@@ -107,14 +107,12 @@ describe("isReusable — a workflow only another can start", () => {
 // derived from the reusables themselves, off a real YAML parse rather than a line scan, so a fourth
 // caller cannot repeat it and an unmodelled YAML form cannot quietly under-count the requirement.
 describe("reusable-workflow callers grant what the reusable requests (#208)", () => {
-  // Computed INSIDE the tests (not at describe-body time: a uses: cycle in any call site would
-  // throw during collection and abort the whole file — a cycle fails the one located test
-  // instead) and MEMOIZED so the scan runs once per file (issue #209 review r2).
-  let cachedSites: ReturnType<typeof callSites> | undefined;
-  const sites = (): ReturnType<typeof callSites> => (cachedSites ??= callSites());
+  // What a site is missing is computed INSIDE its test (not at describe-body time: a uses: cycle or a
+  // missing callee would throw during collection and abort the whole file).
+  const sites = callSites();
 
   it("finds every call site into this project's reusables", () => {
-    expect(sites().map((site) => site.path)).toEqual([
+    expect(sites.map((site) => site.path)).toEqual([
       ".github/workflows/review-on-comment.yaml",
       ".github/workflows/review-selftest.yaml",
       ".github/workflows/review.yaml",
@@ -125,9 +123,9 @@ describe("reusable-workflow callers grant what the reusable requests (#208)", ()
   // One entry per call-site JOB, asserted over the entries themselves — a hardcoded path list
   // would drift when a fifth caller (or a second job in an existing one) appears, and a
   // path-keyed find would collapse a file's multiple jobs to the first.
-  for (const site of sites()) {
+  for (const site of sites) {
     it(`${site.path} grants every permission its reusables request`, () => {
-      expect(site.missing).toEqual([]);
+      expect(site.missing()).toEqual([]);
     });
   }
 });

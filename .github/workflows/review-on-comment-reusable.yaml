@@ -248,17 +248,22 @@ jobs:
             registry.npmjs.org:443
             api.github.com:443
 
-      # The same fail-closed backstop as announce: the job fails if it can reach the open internet.
+      # The same fail-closed backstop as announce: the job fails if it can reach the open internet, by
+      # address or by name (a lock that lost its firewall still blocks names).
       - name: Egress canary — verify the lock engaged
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
 
       # A lock that refuses the GitHub API fails the gate here, before anything else calls it, with a
       # message that names the lock (from the CLI after v0.1.0-alpha.73, the parse below also fails
@@ -435,17 +440,22 @@ jobs:
             registry.npmjs.org:443
             api.github.com:443
 
-      # The same fail-closed backstop as announce: the job fails if it can reach the open internet.
+      # The same fail-closed backstop as announce: the job fails if it can reach the open internet, by
+      # address or by name (a lock that lost its firewall still blocks names).
       - name: Egress canary — verify the lock engaged
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
       - name: Update the acknowledgement (👀 → 🚀 / 😕)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

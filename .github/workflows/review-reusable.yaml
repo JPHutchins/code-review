@@ -306,18 +306,23 @@ jobs:
 
       # Same fail-closed backstop as the commenter (harden-runner before v2.21.0 silently
       # downgraded block to audit — step-security/harden-runner#675); this job holds the write
-      # token and always blocks.
+      # token and always blocks. It tries addresses as well as names: a lock that lost its firewall
+      # still blocks names.
       - name: Egress canary — verify the lock engaged
         id: canary
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
 
       # Deterministic (no shell interpolation of untrusted data); resolves the PR from the trusted
       # head SHA and upserts the placeholder, preserving any prior sticky's re-review markers.
@@ -1588,22 +1593,27 @@ jobs:
 
       # Same fail-closed backstop as announce and finalize (harden-runner before v2.21.0 silently
       # downgraded block to audit — step-security/harden-runner#675),
-      # unconditional here because this job always blocks.
+      # unconditional here because this job always blocks. It tries addresses as well as names: a lock
+      # that lost its firewall still blocks names.
+      # --max-time is deliberately generous: the canary must fail CLOSED, so it has to give an
+      # actually-open egress enough time to connect — a short timeout could expire on a slow but
+      # OPEN link and wrongly pass a job that has open egress. -sS keeps the progress meter off
+      # while still surfacing connection errors on stderr for debugging.
       - name: Egress canary — verify the lock engaged
         id: canary
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          # --max-time is deliberately generous: the canary must fail CLOSED, so it has to give an
-          # actually-open egress enough time to connect — a short timeout could expire on a slow but
-          # OPEN link and wrongly pass a job that has open egress. -sS keeps the progress meter off
-          # while still surfacing connection errors on stderr for debugging.
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
 
       - name: Post the review
         id: post
@@ -1873,12 +1883,16 @@ jobs:
         run: |
           set -euo pipefail
           command -v curl >/dev/null 2>&1 || { echo "::error::curl not found — cannot verify the egress lock; failing closed"; exit 1; }
-          if curl -sS --max-time 12 -o /dev/null https://example.com ||
-             curl -sS --max-time 12 -o /dev/null https://example.org; then
-            echo "::error::egress canary connected — the block egress policy did NOT engage (see the harden-runner step log); failing closed"
-            exit 1
-          fi
-          echo "Egress canary could not connect — block policy verified"
+          for url in http://1.1.1.1 http://185.199.108.153 https://example.com https://example.org; do
+            rc=0
+            curl -sS --max-time 12 -o /dev/null "$url" || rc=$?
+            case "$rc" in
+              0) echo "::error::egress canary reached $url — the block egress policy did NOT engage (see the harden-runner step log); failing closed"; exit 1 ;;
+              6 | 7) ;;
+              *) echo "::warning::egress canary got curl exit code $rc from $url, which counts as blocked, but a working lock refuses at once (see the harden-runner step log)" ;;
+            esac
+          done
+          echo "Egress canary got no answer, by address or by name"
 
       - name: Finalize the check-run and attribute the outcome
         env:

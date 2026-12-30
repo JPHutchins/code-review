@@ -141,6 +141,7 @@ So a map key MUST NOT reach the default branch before the CLI that parses it:
    the map and the CLI that understands it land in the same commit and the same tag. `camas release`
    refuses a changed checkout, so make this release by hand, from the steps that `release` composes
    in [`tasks.py`](../tasks.py), with the data change right after `check`.
+   Keep a copy of that change outside the checkout: the command that goes back drops it.
 3. Only then roll consumers — pin and map together, one commit each (a consumer's map is copied
    from the tag).
 

@@ -12,6 +12,9 @@ from typing import NamedTuple, assert_never
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}-alpha\.{NUMBER}(?:-rc\.{NUMBER})?")
+SKIP_MARKER = re.compile(
+    r"\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks: *true", re.I | re.M
+)
 MAIN = "refs/heads/main"
 STAGED = "refs/release/staged"
 FIXTURES = "test/fixtures/published-help"
@@ -78,6 +81,10 @@ class NoNotes(NamedTuple):
     path: Path
 
 
+class SkipsTheWorkflow(NamedTuple):
+    marker: str
+
+
 type Refusal = (
     WrongForm
     | PackageDeclares
@@ -89,6 +96,7 @@ type Refusal = (
     | TagExists
     | CiNotPassed
     | NoNotes
+    | SkipsTheWorkflow
 )
 
 
@@ -163,6 +171,7 @@ def refusals(version: str, notes: Path, text: str, head: str) -> Iterator[Refusa
         yield CiNotPassed(head, ", ".join(sorted(conclusions)) or "no ci check")
     if not text:
         yield NoNotes(notes)
+    yield from map(SkipsTheWorkflow, dict.fromkeys(SKIP_MARKER.findall(text)))
 
 
 def declared_in(tree: str) -> str:
@@ -215,6 +224,8 @@ def explained(refusal: Refusal) -> str:
             return f"ci has not passed on {commit}: {found}"
         case NoNotes(path):
             return f"{path} is missing or empty: it holds the release notes"
+        case SkipsTheWorkflow(marker):
+            return f"the notes hold {marker!r}, which makes GitHub skip release.yaml"
         case _:
             assert_never(refusal)
 

@@ -29,7 +29,7 @@ cat ../ci.json
 GH
 chmod +x bin/gh
 echo '${ciRuns("success")}' > ci.json
-printf 'What changed. \\r\\n\\n#1 is fixed.\\n' > 'release notes.md'
+printf 'What changed: no skip-checks: true. \\r\\n\\n#1 is fixed.\\n' > 'release notes.md'
 git config --global user.name Releaser && git config --global user.email releaser@example.com
 git config --global push.followTags true && git config --global tag.gpgSign true
 git init --quiet --bare --initial-branch=main origin.git
@@ -56,6 +56,9 @@ const TAG_ON_GITHUB = `git -C origin.git tag --no-sign v${NEXT} main`;
 const meanwhile = (script: string): string => `cat > meanwhile <<'EOF'\n${script}\nEOF\n`;
 const REFUSE_THE_TAG =
   "cd origin.git/hooks; printf '#!/bin/sh\\nexpr $1 : .*main\\n' > update; chmod +x update";
+const BRACKETED = ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
+const MARKERS_AT_LINE_START = ["[Skip CI]", "skip-checks:true", "skip-checks: true"];
+const addToNotes = (line: string): string => `echo '\n${line}\n${line}' >> 'release notes.md'`;
 const LOSE_GITHUB = "git -C checkout remote set-url origin ../no/origin.git";
 
 let root: string;
@@ -137,6 +140,8 @@ describe("release.py check", () => {
     ["no answer from GitHub", "on GitHub: fatal:", LOSE_GITHUB],
     ["no notes", "release notes.md", "rm release*"],
     ["blank notes", "release notes.md", "echo ' ' > 'release notes.md'"],
+    ...BRACKETED.map((mark) => [`notes with ${mark}`, mark, addToNotes(`fix: ${mark} too`)]),
+    ...MARKERS_AT_LINE_START.map((mark) => [`notes with ${mark}`, mark, addToNotes(mark)]),
   ])("refuses %s, names it, and changes nothing", (_, named, plant) => {
     sh(plant);
     const before = onGitHub() + inCheckout();
@@ -144,6 +149,7 @@ describe("release.py check", () => {
     expect(status).toBe(1);
     expect(stderr).toContain(named);
     expect(stderr).not.toContain("Traceback");
+    expect(stderr).not.toMatch(/^(.+)\n(?:.*\n)*\1$/m);
     expect(onGitHub() + inCheckout()).toBe(before);
   });
 
@@ -172,7 +178,7 @@ git config --global commit.gpgSign true; git config --global gpg.program false\n
     expect(onGitHub()).toBe(`${commit}\trefs/heads/main\n${commit}\trefs/tags/v${version}\n`);
     expect(sh(`git -C checkout rev-parse main~ v${version}`)).toBe(`${before}${commit}\n`);
     expect(sh("git -C origin.git log -1 --format=%B main").trim()).toBe(
-      `chore(release): v${version}\n\nWhat changed.\n\n#1 is fixed.`,
+      `chore(release): v${version}\n\nWhat changed: no skip-checks: true.\n\n#1 is fixed.`,
     );
     expect(sh("git -C origin.git diff --name-only main~ main")).toBe(
       `package.json\n${FIXTURES}/post-alpha.2.txt\n`,
@@ -184,6 +190,7 @@ git config --global commit.gpgSign true; git config --global gpg.program false\n
     ["a hook", "nope", "cd checkout/.git/hooks; echo 'echo nope; false' >pre-push; chmod +x *"],
     ["a commit that fails", "git commit-tree failed", "git config --global user.name ''"],
     ["missing notes", "release notes.md", "rm release*"],
+    ["notes with a skip marker", "[skip ci]", addToNotes("[skip ci]")],
     ["a ci that has failed since", "failure", `echo '${ciRuns("failure")}' > ci.json`],
     ["a main that has moved on GitHub", "on GitHub is at", MOVE_MAIN],
     ["a tag that has appeared on GitHub", "exists on GitHub", TAG_ON_GITHUB],

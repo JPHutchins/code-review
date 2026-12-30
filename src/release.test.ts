@@ -59,6 +59,8 @@ const REFUSE_THE_TAG =
 const BRACKETED = ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
 const MARKERS_AT_LINE_START = ["[Skip CI]", "skip-checks:true", "skip-checks: true"];
 const addToNotes = (line: string): string => `echo '\n${line}\n${line}' >> 'release notes.md'`;
+const THEIRS_BEHIND_A_BRANCH = `git commit -qm theirs; git switch -qc x
+git remote add fork ../fork.git; git config branch.x.remote fork`;
 const LOSE_GITHUB = "git -C checkout remote set-url origin ../no/origin.git";
 
 let root: string;
@@ -219,6 +221,7 @@ git config --global commit.gpgSign true; git config --global gpg.program false\n
 
   it.each([
     [1, "main has moved here", "theirs", "git commit -q --allow-empty -m theirs"],
+    [1, "main has moved here behind a branch", "theirs", THEIRS_BEHIND_A_BRANCH],
     [1, "the tag has appeared here", NEXT, `git tag --no-sign v${NEXT}`],
     [0, "stage's record is stuck", NEXT, "touch .git/refs/release/staged.lock"],
   ])("exits with %i when it has released but %s", (code, _, subject, plant) => {

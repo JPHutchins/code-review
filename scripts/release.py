@@ -22,6 +22,7 @@ PUT_BACK = (
     "To go back, dropping tracked and staged changes and new help fixtures, but no commits:\n"
     f"  git reset --hard && git clean -fd -- :/{FIXTURES} && git update-ref -d {STAGED}"
 )
+FOLLOW = "git fetch origin --tags --force && git switch main && git merge origin/main"
 
 
 def main() -> None:
@@ -123,7 +124,7 @@ def publish(version: str, notes: Path, head: str) -> None:
     refs = (f"{commit}:{MAIN}", f"{commit}:refs/tags/{tag}")
     git("push", "--atomic", "--no-follow-tags", "origin", *refs, on_failure=PUT_BACK)
     subprocess.run(("git", "update-ref", "-d", STAGED))
-    released = f"{tag} is released, but not here: git fetch --tags --force && git merge origin/main"
+    released = f"{tag} is released, but not here: {FOLLOW}"
     git("update-ref", MAIN, commit, head, on_failure=released)
     git("tag", "--no-sign", tag, commit, on_failure=released)
     print(f"{tag} is released: release.yaml publishes it to npm")

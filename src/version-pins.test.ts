@@ -569,7 +569,7 @@ describe("harden-runner pins", () => {
 
 // ubuntu-latest moves to a new image without notice, and not every image lets the jail's seccomp
 // helper create its nested user namespace: every job that sets up the jail names the one image its
-// canary is known to pass on.
+// canary is known to pass on, until the jail runs on Ubuntu 26.04.
 const JAIL_RUNNER = "ubuntu-24.04";
 
 describe("the jailed review's runner", () => {

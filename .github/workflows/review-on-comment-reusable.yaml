@@ -112,7 +112,7 @@ on:
         required: false
         default: max
       use_setup_action:
-        description: Run the consumer's local composite at ./.github/actions/code-review-setup
+        description: Run the consumer's local composite at ./.github/actions/code-review-setup; forwarded to review-reusable.yaml, whose own input documents what it is for and where it runs
         type: boolean
         required: false
         default: false

@@ -125,6 +125,7 @@ jobs:
        github.event.workflow_run.conclusion == 'failure')
     # Not ubuntu-latest, which moves to a new image without notice: a 26.04 build it serves refuses
     # the nested user namespace the jail's seccomp helper creates, so the canary fails closed there.
+    # Temporary, until the jail runs on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # A newer CI run for the same PR branch cancels an in-flight review + its comment — bounds spend.
     concurrency:
@@ -176,7 +177,10 @@ jobs:
       # install command (this repo is npm-based; a Python project would `uv sync --python python3`,
       # etc.). It runs on this job's runner label, whose image GitHub updates in place: name the
       # image's interpreter, not a version. A project whose `requires-python` that interpreter can't
-      # satisfy requests a version it allows (`uv sync --python <version>`) and lets uv download it.
+      # satisfy lets uv download one, with the project's `.python-version`, or else a version it
+      # allows, in place of 3.13:
+      # `UV_PYTHON_DOWNLOADS=automatic uv sync --managed-python --python 3.13`, which overrides the
+      # project's uv settings for the install.
       # - run: npm ci
 
       # The untrusted review agent (Phase 1 triage + Phase 2 review) runs inside a per-process network

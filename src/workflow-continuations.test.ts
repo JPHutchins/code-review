@@ -634,22 +634,33 @@ describe("a Nix project's daemon — the jail opens to it only after closing eve
       expect(linesOf(path, JAIL)).toContain(
         "timeout 30s bwrap --unshare-net --unshare-user --bind / / -- /bin/sh -c 'exit 0' \\",
       );
-      for (const argument of [
-        '--extra "$EXTRA_ENDPOINTS"',
-        '--known-model-host "$KNOWN_MODEL_HOSTS"',
-        "--strict-host",
-      ]) {
-        expect(linesOf(path, JAIL)).toContain(`${argument} \\`);
-      }
+      expect(between(linesOf(path, JAIL), "code-review sandbox-config", "--out")).toEqual([
+        "code-review sandbox-config \\",
+        '--api-base-url "$API_BASE_URL" \\',
+        '--extra "$EXTRA_ENDPOINTS" \\',
+        '--known-model-host "$KNOWN_MODEL_HOSTS" \\',
+        "--strict-host \\",
+        '"${SOCKET_ARGS[@]}" \\',
+        '--out "$RUNNER_TEMP/sandbox.json"',
+      ]);
+      expect(between(linesOf(path, JAIL), "for conf in /etc/nix/nix.conf", "done")).toEqual([
+        'for conf in /etc/nix/nix.conf /etc/nix/nix.custom.conf "$HOME/.config/nix/nix.conf"; do',
+        `if [ -f "$conf" ] && grep -q 'access-tokens' "$conf"; then`,
+        `sudo sed -i --follow-symlinks '/^[[:space:]]*access-tokens[[:space:]]*=/d' "$conf"`,
+        "fi",
+        "done",
+      ]);
       expect(stepNamed(path, JAIL).env?.["JOB_TOKEN"]).toBe("${{ github.token }}");
       // sudo logs its command line where the runner user can read it: the token never rides in it.
       const sudoCommands = linesOf(path, JAIL)
         .flatMap((line) => line.split("|"))
         .filter((command) => /\bsudo\b/.test(command));
       expect(sudoCommands.filter((command) => command.includes("JOB_TOKEN"))).toEqual([]);
-      expect(linesOf(path, JAIL)).toContain(
+      expect(between(linesOf(path, JAIL), "if [ -f /nix/receipt.json ]", "fi")).toEqual([
+        'if [ -f /nix/receipt.json ] && [ -n "${JOB_TOKEN:-}" ]; then',
         'printf \'%s\' "$JOB_TOKEN" | sudo python3 -c \'import sys; token = sys.stdin.read(); path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace(token, "redacted"))\' /nix/receipt.json',
-      );
+        "fi",
+      ]);
     }
     expect(opening(example)).toEqual(opening(reusable));
     for (const name of [CANARY, TOKEN, RELEASE]) {

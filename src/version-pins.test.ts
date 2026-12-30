@@ -400,7 +400,6 @@ describe("harden-runner pins", () => {
   const lockProblem = (name: string, job: Job, canonicalCanary: string): string | null => {
     const steps = job.steps ?? [];
     const lock = steps.findIndex(isLock);
-    const canary = steps.find((step, index) => index > lock && isCanary(step));
     const locks = steps.filter(isLock);
     if (locks.map((step) => String(step.with?.["egress-policy"])).join() !== "block")
       return "not exactly one block-mode lock";
@@ -412,7 +411,12 @@ describe("harden-runner pins", () => {
       ...keysOutside(["egress-policy", "allowed-endpoints"], locks[0]?.with),
     ];
     if (lockExtras.length > 0) return `the lock also sets ${lockExtras.join(", ")}`;
-    if (canary === undefined) return "no canary after the lock";
+    if (/token|secret/i.test(JSON.stringify(steps.slice(0, lock + 1))))
+      return "a step before the canary names a token or a secret";
+    const canary = steps[lock + 1];
+    if (canary === undefined || !isCanary(canary)) return "no canary directly after the lock";
+    const canaryExtras = keysOutside(["id", "name", "run", "if", "continue-on-error"], canary);
+    if (canaryExtras.length > 0) return `the canary also sets ${canaryExtras.join(", ")}`;
     if (isSkippable(canary)) return "the canary can be skipped";
     if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
     const unverified = steps
@@ -427,7 +431,7 @@ describe("harden-runner pins", () => {
       : null;
   };
 
-  it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary after the lock, and bounds its run time", () => {
+  it("every review-workflow job that holds a write scope locks egress in block mode, with announce's canary directly after the lock, and bounds its run time", () => {
     const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"];
     const canonicalCanary = canaryCommands((announce?.steps ?? []).find(isCanary) ?? {});
     expect(canonicalCanary).toContain("https://example.com");
@@ -498,6 +502,19 @@ describe("harden-runner pins", () => {
     expect(
       problemWith(changing(isLock, { env: {}, with: { ...steps.find(isLock)?.with, policy: "" } })),
     ).toBe("the lock also sets env, policy");
+    expect(problemWith(changing(isCanary, { env: {}, shell: "sh" }))).toBe(
+      "the canary also sets env, shell",
+    );
+    expect(problemWith(steps.toSpliced(steps.findIndex(isCanary), 0, { run: "true" }))).toBe(
+      "no canary directly after the lock",
+    );
+    expect(
+      [
+        [{ run: "echo ${{ github.token }}" }, ...steps],
+        [{ run: "echo ${{ secrets.PASSWORD }}" }, ...steps],
+        changing(isLock, { name: "${{ github.token }}" }),
+      ].map(problemWith),
+    ).toEqual(Array(3).fill("a step before the canary names a token or a secret"));
   });
 
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {

@@ -374,6 +374,9 @@ describe("harden-runner pins", () => {
     ]);
   });
 
+  const keysOutside = (allowed: readonly string[], value: object = {}): readonly string[] =>
+    Object.keys(value).filter((key) => !allowed.includes(key));
+
   const lockProblem = (name: string, job: Job, canonicalCanary: string): string | null => {
     const steps = job.steps ?? [];
     const lock = steps.findIndex(isLock);
@@ -384,6 +387,11 @@ describe("harden-runner pins", () => {
     if (isSkippable(locks[0] ?? {})) return "the lock can be skipped";
     if (hostsOf(locks[0] ?? {}).join() !== (EXPECTED_HOSTS[name] ?? []).join())
       return `allows ${hostsOf(locks[0] ?? {}).join(" ")}, expected ${(EXPECTED_HOSTS[name] ?? ["(no entry)"]).join(" ")}`;
+    const lockExtras = [
+      ...keysOutside(["name", "uses", "with", "if", "continue-on-error"], locks[0]),
+      ...keysOutside(["egress-policy", "allowed-endpoints"], locks[0]?.with),
+    ];
+    if (lockExtras.length > 0) return `the lock also sets ${lockExtras.join(", ")}`;
     if (canary === undefined) return "no canary after the lock";
     if (isSkippable(canary)) return "the canary can be skipped";
     if (canaryCommands(canary) !== canonicalCanary) return "the canary differs from announce's";
@@ -457,15 +465,23 @@ describe("harden-runner pins", () => {
     expect(jobs.filter((entry) => entry.problem !== null)).toEqual([]);
   });
 
+  const announceSteps = (): readonly Step[] =>
+    workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"]?.steps ?? [];
+  const problemWith = (steps: readonly Step[]): string | null =>
+    lockProblem("announce", { steps }, canaryCommands(announceSteps().find(isCanary) ?? {}));
+
+  it("names what a lock or its canary may not have", () => {
+    const steps = announceSteps();
+    const changing = (isChanged: (step: Step) => boolean, extra: object): readonly Step[] =>
+      steps.map((step) => (isChanged(step) ? { ...step, ...extra } : step));
+    expect(problemWith(steps)).toBeNull();
+    expect(
+      problemWith(changing(isLock, { env: {}, with: { ...steps.find(isLock)?.with, policy: "" } })),
+    ).toBe("the lock also sets env, policy");
+  });
+
   it("names a step that lacks the canary's gate, and a canary without the id that the gates wait for", () => {
-    const announce = workflowOf(".github/workflows/review-reusable.yaml").jobs["announce"] ?? {};
-    const steps = announce.steps ?? [];
-    const problemWith = (changed: readonly Step[]): string | null =>
-      lockProblem(
-        "announce",
-        { ...announce, steps: changed },
-        canaryCommands(steps.find(isCanary) ?? {}),
-      );
+    const steps = announceSteps();
     expect(problemWith(steps)).toBeNull();
     expect(problemWith([...steps, { name: "Later", if: "failure()" }])).toContain("Later");
     expect(

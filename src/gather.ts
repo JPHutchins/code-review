@@ -69,7 +69,7 @@ export const renderOutputs = (result: GatherResult): string => {
     case "skip":
       return "skip=true\n";
     case "gathered":
-      return `pr=${String(result.pr)}\nconclusion=${result.conclusion}\ndiff_size=${String(result.diffSize)}\nstacked=${String(result.stacked)}\nbase_sha=${result.baseSha}\nstaged_job_logs=${String(result.stagedJobLogs)}\nfailing_jobs=${String(result.failingJobs)}\nci_jobs_passed=${result.passedJobs === null ? "" : String(result.passedJobs.passed)}\nci_jobs_ran=${result.passedJobs === null ? "" : String(result.passedJobs.ran)}\nlinked_issues=${String(result.linkedIssues)}\ntriage_wall=${String(result.triageWallSec)}s\n`;
+      return `skip=false\npr=${String(result.pr)}\nconclusion=${result.conclusion}\ndiff_size=${String(result.diffSize)}\nstacked=${String(result.stacked)}\nbase_sha=${result.baseSha}\nstaged_job_logs=${String(result.stagedJobLogs)}\nfailing_jobs=${String(result.failingJobs)}\nci_jobs_passed=${result.passedJobs === null ? "" : String(result.passedJobs.passed)}\nci_jobs_ran=${result.passedJobs === null ? "" : String(result.passedJobs.ran)}\nlinked_issues=${String(result.linkedIssues)}\ntriage_wall=${String(result.triageWallSec)}s\n`;
   }
 };
 

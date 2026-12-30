@@ -273,8 +273,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          timeout 30 gh api rate_limit --jq .rate.limit >/dev/null \
-            || { echo "::error::the GitHub API is unreachable through the egress lock — failing the gate"; exit 1; }
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
 
       - name: Parse the command + resolve the PR head
         id: parse
@@ -410,7 +411,8 @@ jobs:
     secrets:
       MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
 
-  # Swap the 👀 ack for 🚀 (review completed → read the sticky) or 😕 (the run failed). Best-effort.
+  # Swap the 👀 ack for 🚀 (review completed → read the sticky) or 😕 (the run failed). Best-effort
+  # once the lock is verified and GitHub answers.
   ack:
     needs: [gate, ci, review]
     # A gate that did not succeed (a refused API, a head it could not resolve, a broken lock, or its
@@ -456,6 +458,16 @@ jobs:
             esac
           done
           echo "Egress canary got no answer, by address or by name"
+
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
+
       - name: Update the acknowledgement (👀 → 🚀 / 😕)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

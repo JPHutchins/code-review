@@ -7,6 +7,9 @@ import { readRepoFile } from "./test-util.js";
 const STUBS = `
 PATH=/nonexistent
 curl() { echo "\${!#}" >&2; [ "\${!#}" != "$ODD" ] || return "$CODE"; return 7; }
+gh() { echo "gh $*" >&2; [ "$((FAILURES--))" -le 0 ]; }
+timeout() { shift; "$@"; }
+sleep() { echo "sleep $1" >&2; }
 `;
 
 const { steps } = (
@@ -47,5 +50,19 @@ describe("the egress canary", () => {
     expect(
       stdout.includes(`::warning::egress canary got curl exit code ${code} from ${TARGETS[1]!}`),
     ).toBe(warnings > 0);
+  });
+});
+
+describe("the GitHub probe", () => {
+  const TRY = "gh api rate_limit --jq .rate.limit";
+
+  it.each([
+    { failures: 0, status: 0, calls: [TRY], output: /^$/ },
+    { failures: 1, status: 0, calls: [TRY, "sleep 30", TRY], output: /^$/ },
+    { failures: 2, status: 1, calls: [TRY, "sleep 30", TRY], output: /^::error::/ },
+  ])("exits $status when GitHub fails $failures times", ({ failures, output, ...expected }) => {
+    const { stdout, ...rest } = runStep("Verify the GitHub API", { FAILURES: String(failures) });
+    expect(rest).toEqual(expected);
+    expect(stdout).toMatch(output);
   });
 });

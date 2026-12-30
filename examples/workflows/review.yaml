@@ -73,6 +73,15 @@ jobs:
           done
           echo "Egress canary got no answer, by address or by name"
 
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
+
       - name: Post the in-progress sticky
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1302,6 +1311,15 @@ jobs:
           done
           echo "Egress canary got no answer, by address or by name"
 
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
+
       - name: Post the review
         id: post
         env:
@@ -1562,6 +1580,15 @@ jobs:
             esac
           done
           echo "Egress canary got no answer, by address or by name"
+
+      - name: Verify the GitHub API is reachable through the lock
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          reach_github() { timeout 30 gh api rate_limit --jq .rate.limit >/dev/null; }
+          reach_github || { sleep 30; reach_github; } \
+            || { echo "::error::the GitHub API did not answer through the egress lock, twice — blocked, or GitHub is down"; exit 1; }
 
       - name: Finalize the check-run and attribute the outcome
         env:

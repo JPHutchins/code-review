@@ -8,7 +8,8 @@ import { join } from "node:path";
 import * as t from "io-ts";
 import type { GhApi } from "./gh.js";
 import { parseJsonl } from "./transcript.js";
-import { annotationSafe, errMsg } from "./util.js";
+import { annotate, logLine } from "./log.js";
+import { errMsg } from "./util.js";
 
 export const LINKED_ISSUES_DIR = "linked_issues";
 export const LINKED_ISSUES_INDEX = "index.json";
@@ -93,8 +94,8 @@ export const stageLinkedIssues = async (
   );
   try {
     const staged = writeLinkedIssues(dir, closing.total, referenced.length, issues);
-    process.stderr.write(
-      `Staged ${String(staged.issues)} issue(s) this PR closes or names, with ${String(staged.comments)} comment(s) (${String(staged.files)} files, ${String(staged.bytes)} bytes), in ${LINKED_ISSUES_DIR}/ for the triage and the review\n`,
+    logLine(
+      `Staged ${String(staged.issues)} issue(s) this PR closes or names, with ${String(staged.comments)} comment(s) (${String(staged.files)} files, ${String(staged.bytes)} bytes), in ${LINKED_ISSUES_DIR}/ for the triage and the review`,
     );
     return staged;
   } catch (err) {
@@ -446,5 +447,5 @@ const readable = (text: string): string =>
     .join("\n");
 
 const warn = (message: string): void => {
-  process.stderr.write(`${annotationSafe(`::warning::${message}`)}\n`);
+  annotate("warning", message);
 };

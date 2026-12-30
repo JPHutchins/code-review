@@ -3448,7 +3448,7 @@ describe("post — the stale-price warn is gated on the providedness flag (issue
     try {
       const warnFired = (): boolean =>
         stderrSpy.mock.calls.some(([chunk]) =>
-          String(chunk).includes("::warning:: code-review cost"),
+          String(chunk).includes("::warning::code-review cost"),
         );
       const { api } = mkMockGhApi(mkMocks("<!-- code-review -->"));
       await expect(post(mkInput({ pricesProvided: false }), api)).resolves.toBeUndefined();

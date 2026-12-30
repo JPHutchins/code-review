@@ -67,7 +67,7 @@ describe("cli — check-cost", () => {
     expect(out.pricesProvided).toBe(true);
     expect(out.transcripts).toHaveLength(1);
     // The fixture map predates the CLI's release — a PROVIDED stale map warns (issue #220).
-    expect(stderr).toContain("::warning:: code-review cost");
+    expect(stderr).toContain("::warning::code-review cost");
   });
 
   it("reports zero spend and warns (never crashes) when the transcript is unreadable", async () => {
@@ -98,7 +98,7 @@ describe("cli — check-cost", () => {
     expect(stderr).toContain("cost will be reported as N/A");
     // The bundled example map never trips the staleness warn — a consumer who configured no
     // pricing must not be told to fix a map they never supplied (issue #220 review r1).
-    expect(stderr).not.toContain("::warning:: code-review cost");
+    expect(stderr).not.toContain("::warning::code-review cost");
     const out = JSON.parse(stdout) as {
       totalInputTokens: number;
       totalCostUSD: number;

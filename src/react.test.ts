@@ -77,13 +77,17 @@ describe("react — remove", () => {
   it("tolerates a per-reaction delete failure (can't delete another user's reaction)", async () => {
     const { api } = mkMockGhApi([
       { match: isList, response: ndjson([{ id: 1, content: "eyes" }]) },
-      { match: isDelete, response: new Error("403 Forbidden") },
+      { match: isDelete, response: new Error("403 Forbidden\n::error::forged ##[error]forged") },
     ]);
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     await expect(
       react({ repo: "owner/repo", commentId: 7, remove: "eyes" }, api),
     ).resolves.toBeUndefined();
-    expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("could not remove reaction"));
+    expect(stderrSpy).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^code-review react: could not remove reaction 1 \(.*403 Forbidden ::error::forged ## \[error\]forged\).*\n$/,
+      ),
+    );
     stderrSpy.mockRestore();
   });
 

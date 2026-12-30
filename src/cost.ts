@@ -8,6 +8,7 @@ import type {
   PriceSlot,
 } from "./schema.js";
 import { RELEASED } from "./released.js";
+import { annotate, logLine } from "./log.js";
 import { annotationSafe, modelIdentity } from "./util.js";
 
 export interface CostLine {
@@ -39,8 +40,8 @@ export interface CostReport {
 
 export type Warn = (message: string) => void;
 
-const defaultWarn: Warn = (message) => {
-  process.stderr.write(`${message}\n`);
+const annotateWarning: Warn = (message) => {
+  annotate("warning", message);
 };
 
 // A parseable UTC instant from an ISO string, or undefined — so an unparseable/no-offset generated_at
@@ -173,7 +174,7 @@ export const computeCost = (
   // The run's UTC instant, used to select a time-slotted model's rate (issue #170). Undefined is fine
   // for a flat price map (ignored); a slotted model priced without it degrades to $0 with a warning.
   pricedAt?: Date,
-  warn: Warn = defaultWarn,
+  warn: Warn = logLine,
 ): CostReport => {
   // The suffix canonicalization lives HERE, in the shared pricing funnel, so every ingress —
   // cost, check-cost, render/post, the budget hook — prices the id the agent CLI actually
@@ -249,13 +250,13 @@ export const costAxisAnnouncement = (
 // A null map is the deliberate no-pricing choice (the bundled example) — never stale. A stamp
 // that does not parse as a calendar date degrades the staleness axis instead of aborting: a
 // merely mis-stamped map must not kill the round.
-export const warnStalePrices = (prices: PriceMap | null, warn: Warn = defaultWarn): void => {
+export const warnStalePrices = (prices: PriceMap | null, warn: Warn = annotateWarning): void => {
   if (prices === null) return;
   const updated = parseIsoDate(prices._updated);
   if (updated === undefined) return;
   if (updated > new Date().toISOString().slice(0, 10)) {
     warn(
-      `::warning:: code-review cost: the price map's _updated (${prices._updated}) is in the future — a typo'd year silences the staleness check permanently; re-verify and re-stamp`,
+      `code-review cost: the price map's _updated (${prices._updated}) is in the future — a typo'd year silences the staleness check permanently; re-verify and re-stamp`,
     );
     return;
   }
@@ -263,6 +264,6 @@ export const warnStalePrices = (prices: PriceMap | null, warn: Warn = defaultWar
   // The stamp reaching this line passed parseIsoDate (zero-padded ISO, CR/LF-free by
   // construction), so it interpolates unwrapped; RELEASED is a repo constant.
   warn(
-    `::warning:: code-review cost: the price map was last verified ${prices._updated}, before this CLI's release (${RELEASED}) — the map may miss pricing this CLI ships; re-verify against the provider's pricing page`,
+    `code-review cost: the price map was last verified ${prices._updated}, before this CLI's release (${RELEASED}) — the map may miss pricing this CLI ships; re-verify against the provider's pricing page`,
   );
 };

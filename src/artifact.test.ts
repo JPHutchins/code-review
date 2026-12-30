@@ -1,8 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   containedPath,
   findingsArtifactUrl,
   locateFindingsMember,
+  readArtifactFindings,
   resolvePriorFindings,
 } from "./artifact.js";
 
@@ -111,6 +115,18 @@ describe("resolvePriorFindings", () => {
   });
 });
 
+describe("resolvePriorFindings — the log", () => {
+  it("ends its annotation's line, so the next message starts one of its own", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await resolvePriorFindings(linkSticky, () => Promise.resolve("<html>404</html>"));
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/^::warning::.*\n$/));
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
+
 // The artifact is the agent's draft, uploaded before post stamps convergence, so a document fetched
 // from it can carry the agent's echo of the trajectory it was seeded with. The seed re-derives the
 // scope-metastasis streak and the round number from whatever convergence the prior document holds, so
@@ -186,6 +202,29 @@ describe("locateFindingsMember (issue #217 review r7)", () => {
 
   it("is null when no findings member exists", () => {
     expect(locateFindingsMember("readme.md\n")).toBeNull();
+  });
+});
+
+describe("readArtifactFindings — a member outside the archive directory", () => {
+  it("names the member in one annotation, which the name cannot leave", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "fake-unzip-"));
+    writeFileSync(
+      join(bin, "unzip"),
+      `#!/bin/sh\nif [ "$1" = -Z1 ]; then printf '../a\\r::error::forged ##[error]forged/findings.json\\n'; fi\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}:${process.env["PATH"] ?? ""}`);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await readArtifactFindings(() => Promise.resolve())(ARTIFACT)).toBeNull();
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join("")).toMatch(
+        /^::warning::.*\(\.\.\/a ::error::forged ## \[error\]forged\/findings\.json\).*\n$/,
+      );
+    } finally {
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 

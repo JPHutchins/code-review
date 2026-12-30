@@ -746,11 +746,22 @@ describe("the [1m] suffix canonicalization in the pricing funnel (issue #209)", 
 describe("warnStalePrices (issue #220)", () => {
   const map = (updated: string): PriceMap => ({ _updated: updated, _unit: "u", models: {} });
 
-  it("warns with a step-annotation prefix when the map predates the CLI's release", () => {
+  it("warns with a step annotation by default", () => {
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      warnStalePrices(map("2020-01-01"));
+      expect(spy).toHaveBeenCalledWith(
+        expect.stringMatching(/^::warning::code-review cost: .*\n$/),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("warns when the map predates the CLI's release", () => {
     const warn = vi.fn();
     warnStalePrices(map("2020-01-01"), warn);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("::warning::"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("2020-01-01"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(RELEASED));
   });

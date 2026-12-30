@@ -2,6 +2,8 @@ import eslint from "@eslint/js";
 import tseslint from "typescript-eslint";
 import eslintConfigPrettier from "eslint-config-prettier";
 
+const STEP_LOG_MESSAGE = "The runner obeys commands in the step log: write to it with src/log.ts.";
+
 export default tseslint.config(
   eslint.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
@@ -35,8 +37,25 @@ export default tseslint.config(
       "@typescript-eslint/consistent-type-exports": "error",
       "@typescript-eslint/no-import-type-side-effects": "error",
 
-      // Pure function guard — ban console in library code (CLI entry is exempt)
-      "no-console": ["error", { allow: ["error", "warn"] }],
+      // Pure function guard — ban console
+      "no-console": "error",
+    },
+  },
+  {
+    files: ["src/**/*.ts"],
+    ignores: ["src/log.ts", "src/**/*.test.ts", "src/test-setup.ts", "src/test-util.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        { object: "process", property: "stderr", message: STEP_LOG_MESSAGE },
+      ],
+      "no-restricted-imports": [
+        "error",
+        ...["process", "node:process", "console", "node:console"].map((name) => ({
+          name,
+          message: STEP_LOG_MESSAGE,
+        })),
+      ],
     },
   },
   {
@@ -45,14 +64,6 @@ export default tseslint.config(
     rules: {
       "no-console": "off",
       "@typescript-eslint/no-non-null-assertion": "off",
-    },
-  },
-  {
-    // CLI entry: allow process.exit, stdout writes
-    files: ["src/index.ts"],
-    rules: {
-      "no-console": "off",
-      "no-restricted-globals": "off",
     },
   },
   {

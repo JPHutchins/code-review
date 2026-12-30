@@ -239,7 +239,8 @@ jobs:
 
       # Holds a write token, so lock egress like review-reusable.yaml's announce (it runs no untrusted
       # PR code, but a write-token job never runs unenforced). Only the two hosts this job reaches: the
-      # npm registry and the GitHub API; harden-runner admits the runner's own endpoints itself.
+      # npm registry and the GitHub API; harden-runner admits GitHub's own hosts and the runner's
+      # endpoints itself.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -433,7 +434,8 @@ jobs:
 
       # Holds a write token, so lock egress like review-reusable.yaml's announce (it runs no untrusted
       # PR code, but a write-token job never runs unenforced). Only the two hosts this job reaches: the
-      # npm registry and the GitHub API; harden-runner admits the runner's own endpoints itself.
+      # npm registry and the GitHub API; harden-runner admits GitHub's own hosts and the runner's
+      # endpoints itself.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:

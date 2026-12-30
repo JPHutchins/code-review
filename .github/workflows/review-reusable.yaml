@@ -291,8 +291,9 @@ jobs:
         run: npm install -g "@jphutchins/code-review@${CODE_REVIEW_VERSION}"
 
       # Holds the write token, so lock egress like the comment job (it runs no untrusted PR code, but
-      # a write-token job must never run unenforced). Fixed host set: npm registry + the GitHub API;
-      # harden-runner admits the endpoints the runner itself needs on its own.
+      # a write-token job must never run unenforced). Fixed host set: npm registry + GitHub, its API
+      # and its artifact hosts; harden-runner admits GitHub's own hosts and the endpoints the runner
+      # itself needs on its own.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -1585,10 +1586,10 @@ jobs:
         run: npm install -g "@jphutchins/code-review@${CODE_REVIEW_VERSION}"
 
       # Egress is armed at job start (harden-runner Pre step), so this must allow the npm registry
-      # for the commenter install above, plus the GitHub API + blob host for artifact download.
-      # Always block here: the commenter's host set is fixed (harden-runner admits the endpoints the
-      # runner itself needs on its own), and this job holds the write token. It must never run
-      # unenforced, so it ignores inputs.egress_policy.
+      # for the commenter install above, plus GitHub, its API and its artifact hosts for the
+      # download. Always block here: the commenter's host set is fixed (harden-runner admits GitHub's
+      # own hosts and the endpoints the runner itself needs on its own), and this job holds the write
+      # token. It must never run unenforced, so it ignores inputs.egress_policy.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -1884,8 +1885,9 @@ jobs:
         run: npm install -g "@jphutchins/code-review@${CODE_REVIEW_VERSION}"
 
       # Holds the write token, so lock egress like announce/comment (it runs no untrusted PR code, but
-      # a write-token job must never run unenforced). Fixed host set: npm registry + the GitHub API;
-      # harden-runner admits the endpoints the runner itself needs on its own.
+      # a write-token job must never run unenforced). Fixed host set: npm registry + GitHub, its API
+      # and its artifact hosts; harden-runner admits GitHub's own hosts and the endpoints the runner
+      # itself needs on its own.
       - name: Lock network egress
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:

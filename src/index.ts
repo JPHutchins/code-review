@@ -4,10 +4,11 @@
 /* eslint-disable @typescript-eslint/require-await */
 // citty requires async run() even when the body has no explicit await
 
-import { defineCommand, runMain } from "citty";
+import { type CommandDef, defineCommand, runMain, type SubCommandsDef } from "citty";
 import { copyFileSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
+import { inspect } from "node:util";
 import type { Either } from "fp-ts/Either";
 import { render, isConvergenceRound, isReviewVerdict } from "./render.js";
 import { buildInlineComments, renderStraysSection } from "./inline.js";
@@ -101,7 +102,8 @@ import {
   parseExtraEndpoints,
 } from "./sandbox.js";
 import { parseScope } from "./scope.js";
-import { annotationSafe, asRecord, errMsg, readFileOrNull, tryParseJson } from "./util.js";
+import { annotate, logLine, logLines } from "./log.js";
+import { asRecord, errMsg, readFileOrNull, tryParseJson } from "./util.js";
 
 // The seed's upcast (the registry's resolveTolerantFindings — the ONE place the migration policy
 // lives): the ajv gate then validates the UPCAST value, never the raw doc: validating the raw legacy
@@ -118,7 +120,7 @@ const readJSON = (path: string): unknown => {
 };
 
 const fail = (msg: string): never => {
-  process.stderr.write(`${msg}\n`);
+  logLine(msg);
   process.exit(1);
 };
 
@@ -135,22 +137,20 @@ const readJSONOrAbsent = (path: string): unknown => {
     }
   })();
   if ("error" in read) {
-    process.stderr.write(
-      `code-review: native envelope ${path} could not be read (${read.error}) — proceeding with no native telemetry\n`,
+    logLine(
+      `code-review: native envelope ${path} could not be read (${read.error}) — proceeding with no native telemetry`,
     );
     return undefined;
   }
   if (read.text.trim() === "") {
-    process.stderr.write(
-      `code-review: native envelope ${path} is empty — proceeding with no native telemetry\n`,
-    );
+    logLine(`code-review: native envelope ${path} is empty — proceeding with no native telemetry`);
     return undefined;
   }
   try {
     return JSON.parse(read.text) as unknown;
   } catch (err) {
-    process.stderr.write(
-      `code-review: native envelope ${path} is not valid JSON (${errMsg(err)}) — proceeding with no native telemetry\n`,
+    logLine(
+      `code-review: native envelope ${path} is not valid JSON (${errMsg(err)}) — proceeding with no native telemetry`,
     );
     return undefined;
   }
@@ -166,8 +166,9 @@ const readSandboxConfigForNotice = (path: string): unknown => {
   if (text === null) return undefined;
   const parsed = tryParseJson(text);
   if (!parsed.ok) {
-    process.stderr.write(
-      `::warning::${annotationSafe(`code-review notice: ${path} is present but not valid JSON — omitting the agent allowlist from the notice`)}\n`,
+    annotate(
+      "warning",
+      `code-review notice: ${path} is present but not valid JSON — omitting the agent allowlist from the notice`,
     );
     return undefined;
   }
@@ -213,9 +214,7 @@ const unwrapAdapt = <A>(either: Either<string, A>): A => {
 const transcriptFallbackFrom = (path: string): TranscriptTelemetry => {
   const tree = readTranscriptTree(resolve(path));
   if (tree.missing)
-    process.stderr.write(
-      `code-review adapt: transcript ${path} is unreadable — no telemetry fallback\n`,
-    );
+    logLine(`code-review adapt: transcript ${path} is unreadable — no telemetry fallback`);
   const usage = sumTranscriptUsage(tree.entries);
   return { models: usage.models, turns: usage.turns, durationMs: usage.durationMs };
 };
@@ -245,8 +244,8 @@ type PriceResolution =
 
 const resolvePrices = (pricesArg: string | undefined): PriceResolution => {
   if (pricesArg) return { kind: "provided", path: resolve(pricesArg) };
-  process.stderr.write(
-    "code-review: no --prices given — cost will be reported as N/A (no price map to recompute from)\n",
+  logLine(
+    "code-review: no --prices given — cost will be reported as N/A (no price map to recompute from)",
   );
   return { kind: "absent", path: bundledPath("schema", "prices.example.json") };
 };
@@ -380,8 +379,9 @@ const renderCmd = defineCommand({
     // The standalone render command names no findings artifact (there is no --json-url flag), so
     // its output carries no machine channel — the same ::error:: post emits, because a preview that
     // looks like a review is worse than one that says what it lacks (issue #233 r2).
-    process.stderr.write(
-      "::error::no --json-url was supplied, so this comment names no findings artifact — the review's prose is intact but its machine channel is gone, and the next round cannot seed from it\n",
+    annotate(
+      "error",
+      "no --json-url was supplied, so this comment names no findings artifact — the review's prose is intact but its machine channel is gone, and the next round cannot seed from it",
     );
   },
 });
@@ -487,8 +487,8 @@ const checkCostCmd = defineCommand({
   run: async ({ args }) => {
     const tree = readTranscriptTree(resolve(args.transcript));
     if (tree.missing) {
-      process.stderr.write(
-        `code-review check-cost: transcript ${args.transcript} is unreadable — reporting zero spend\n`,
+      logLine(
+        `code-review check-cost: transcript ${args.transcript} is unreadable — reporting zero spend`,
       );
     }
     const usage = sumTranscriptUsage(tree.entries);
@@ -638,8 +638,8 @@ export const snapshotIfValid = (draftPath: string): void => {
     )
       copyFileSync(draftPath, snapPath);
   } catch (err) {
-    process.stderr.write(
-      `code-review: could not snapshot the last-valid draft (${errMsg(err)}) — any prior snapshot is unchanged\n`,
+    logLine(
+      `code-review: could not snapshot the last-valid draft (${errMsg(err)}) — any prior snapshot is unchanged`,
     );
   }
 };
@@ -723,8 +723,8 @@ const budgetHookCmd = defineCommand({
         const axisPath = costAxisDisengagedPath(draftPath);
         const action = costAxisAnnouncement(costReport, readFileOrNull(axisPath) !== null);
         if (action === "announce") {
-          process.stderr.write(
-            "code-review budget-hook: the price map does not cover every model in the transcript, or its slots leave the run instant uncovered — the cost axis is disengaged for this run; add the missing models (or fix the slot partition) and re-verify\n",
+          logLine(
+            "code-review budget-hook: the price map does not cover every model in the transcript, or its slots leave the run instant uncovered — the cost axis is disengaged for this run; add the missing models (or fix the slot partition) and re-verify",
           );
           try {
             writeFileSync(axisPath, "");
@@ -772,7 +772,7 @@ const budgetHookCmd = defineCommand({
         snapshotIfValid(draftPath);
       process.stdout.write(`${JSON.stringify(output)}\n`);
     } catch (err) {
-      process.stderr.write(`code-review budget-hook: degrading to no-op — ${errMsg(err)}\n`);
+      logLine(`code-review budget-hook: degrading to no-op — ${errMsg(err)}`);
       process.stdout.write("{}\n");
     }
   },
@@ -989,11 +989,11 @@ const validateCmd = defineCommand({
     if (valid) {
       process.stdout.write("✅ valid\n");
     } else {
-      process.stderr.write("❌ invalid\n");
-      for (const e of errors) process.stderr.write(`  - ${e}\n`);
+      logLine("❌ invalid");
+      for (const e of errors) logLine(`  - ${e}`);
       if (args.explain) {
-        process.stderr.write(
-          `\nThe ${kind} document must conform to this schema (the field descriptions are the authoritative spec — match the property names exactly):\n${printableSchema(schemaPath, liveSchemaPin(kind, schemaPath, requestedVersion))}\n`,
+        logLines(
+          `\nThe ${kind} document must conform to this schema (the field descriptions are the authoritative spec — match the property names exactly):\n${printableSchema(schemaPath, liveSchemaPin(kind, schemaPath, requestedVersion))}`,
         );
       }
       process.exit(1);
@@ -1073,9 +1073,7 @@ const seedDraftCmd = defineCommand({
     const kindArg = args.kind || "findings";
     const kind: SchemaKind = isSchemaKind(kindArg) ? kindArg : "findings";
     if (kind !== kindArg) {
-      process.stderr.write(
-        `Warning: unknown --kind "${kindArg}" — validating against "findings"\n`,
-      );
+      logLine(`Warning: unknown --kind "${kindArg}" — validating against "findings"`);
     }
 
     // seed-draft is best-effort and must NEVER fail the review step (the workflow runs it under
@@ -1086,13 +1084,13 @@ const seedDraftCmd = defineCommand({
     const writeSentinel = (): boolean => {
       try {
         writeFileSync(outPath, SEED_SENTINEL);
-        process.stderr.write(
-          `Seeded ${outPath} with the non-review sentinel — the agent must replace it with its review\n`,
+        logLine(
+          `Seeded ${outPath} with the non-review sentinel — the agent must replace it with its review`,
         );
         return true;
       } catch (err) {
-        process.stderr.write(
-          `Warning: could not write the seed sentinel to ${outPath} (${errMsg(err)}) — the agent will create $DRAFT itself\n`,
+        logLine(
+          `Warning: could not write the seed sentinel to ${outPath} (${errMsg(err)}) — the agent will create $DRAFT itself`,
         );
         return false;
       }
@@ -1208,13 +1206,13 @@ const seedDraftCmd = defineCommand({
         );
         if (belowFloor.length > 0) {
           writeFileSync(priorSuppressedPath(outPath), `${JSON.stringify(belowFloor, null, 2)}\n`);
-          process.stderr.write(
-            `Seeded ${priorSuppressedPath(outPath)} with ${String(belowFloor.length)} below-floor nit(s) as adjudicated context\n`,
+          logLine(
+            `Seeded ${priorSuppressedPath(outPath)} with ${String(belowFloor.length)} below-floor nit(s) as adjudicated context`,
           );
         }
       } catch (err) {
-        process.stderr.write(
-          `Warning: could not derive the prior below-floor nits (${errMsg(err)}) — no prior-suppressed sidecar\n`,
+        logLine(
+          `Warning: could not derive the prior below-floor nits (${errMsg(err)}) — no prior-suppressed sidecar`,
         );
       }
     }
@@ -1254,8 +1252,8 @@ const seedDraftCmd = defineCommand({
                     (candidate) => accepts(candidate) !== null,
                   );
                   if (recovered === null) return null;
-                  process.stderr.write(
-                    `Note: the in-force schema rejects a carried recoverable field (${recovered.stripped.join("/")}) — seeding the prior without it (issue #150 review r2 / #182 review r2)\n`,
+                  logLine(
+                    `Note: the in-force schema rejects a carried recoverable field (${recovered.stripped.join("/")}) — seeding the prior without it (issue #150 review r2 / #182 review r2)`,
                   );
                   return accepts(recovered.doc);
                 })();
@@ -1275,13 +1273,13 @@ const seedDraftCmd = defineCommand({
                 priorContextPath(outPath),
                 `${JSON.stringify(accepts(withDraftUnfinished(strippedPrior, seedDoc, readableUnfinishedChecks)) ?? seedDoc, null, 2)}\n`,
               );
-              process.stderr.write(
-                `Seeded ${outPath} with the sentinel and wrote the prior review (${String(seedDoc.findings.length)} finding(s)) to ${priorContextPath(outPath)} as context\n`,
+              logLine(
+                `Seeded ${outPath} with the sentinel and wrote the prior review (${String(seedDoc.findings.length)} finding(s)) to ${priorContextPath(outPath)} as context`,
               );
               return true;
             } catch (err) {
-              process.stderr.write(
-                `Warning: could not seed from the prior review (${errMsg(err)}) — seeding the sentinel only\n`,
+              logLine(
+                `Warning: could not seed from the prior review (${errMsg(err)}) — seeding the sentinel only`,
               );
               return false;
             }
@@ -1407,8 +1405,9 @@ const noticeCmd = defineCommand({
   // step into posting nothing, and an unknown kind almost always means version skew, not a typo.
   run: ({ args }) => {
     if (!isNoticeKind(args.kind)) {
-      process.stderr.write(
-        `::warning::code-review notice: unrecognized kind "${annotationSafe(args.kind)}" — the pinned CLI is older than the workflow calling it; rendering a generic incomplete notice\n`,
+      annotate(
+        "warning",
+        `code-review notice: unrecognized kind "${args.kind}" — the pinned CLI is older than the workflow calling it; rendering a generic incomplete notice`,
       );
       process.stdout.write(`${JSON.stringify(buildUnknownNoticeEnvelope(args.kind), null, 2)}\n`);
       return;
@@ -1482,7 +1481,7 @@ const extractCmd = defineCommand({
     // A recovery miss is otherwise opaque (only the generic reason reaches the comment); trace what
     // each rung saw to stderr so the CI log alone explains the failure — no local repro needed.
     if (outcome.kind === "none" || outcome.kind === "ambiguous") {
-      process.stderr.write(`extract: recovery failed —\n${ladderFailureDiagnostics(input)}\n`);
+      logLines(`extract: recovery failed —\n${ladderFailureDiagnostics(input)}`);
     }
     if (kind === "triage") {
       process.stdout.write(`${JSON.stringify(failClosedTriage(outcome), null, 2)}\n`);
@@ -1516,8 +1515,8 @@ const validateFinding = (finding: Finding, repoRoot: string): Finding => {
   if (finding.patch === undefined) return finding;
   const lines = readFileLines(resolve(repoRoot, finding.path));
   if (lines === null) {
-    process.stderr.write(
-      `validate-patches: ${finding.path}: could not read file at "${repoRoot}" — dropping patch\n`,
+    logLine(
+      `validate-patches: ${finding.path}: could not read file at "${repoRoot}" — dropping patch`,
     );
     return withoutPatch(finding);
   }
@@ -1530,8 +1529,8 @@ const validateFinding = (finding: Finding, repoRoot: string): Finding => {
       // start_line/end_line as the inline anchor; the renderer projects the patch to a ```patch block.
       return finding;
     case "drop":
-      process.stderr.write(
-        `validate-patches: ${finding.path}:${String(finding.start_line)}: ${result.reason} — dropping patch\n`,
+      logLine(
+        `validate-patches: ${finding.path}:${String(finding.start_line)}: ${result.reason} — dropping patch`,
       );
       return withoutPatch(finding);
   }
@@ -1735,8 +1734,8 @@ const stopGateCmd = defineCommand({
       try {
         bumpNudges(counterPath, nudges);
       } catch (err) {
-        process.stderr.write(
-          `stop-gate: cannot persist nudge counter at ${counterPath} → allowing to avoid an unbounded block loop: ${errMsg(err)}\n`,
+        logLine(
+          `stop-gate: cannot persist nudge counter at ${counterPath} → allowing to avoid an unbounded block loop: ${errMsg(err)}`,
         );
         return;
       }
@@ -2004,9 +2003,12 @@ const announceCmd = defineCommand({
     }).catch((err: unknown) =>
       // `::warning::` so a persistently broken announce shows up in the run's annotations, not only
       // buried in the step log — `announce` otherwise reports success while having posted nothing.
-      process.stderr.write(
-        `::warning::code-review announce: could not post the in-progress sticky (${annotationSafe(errMsg(err))}) — continuing (cosmetic)\n`,
-      ),
+      {
+        annotate(
+          "warning",
+          `code-review announce: could not post the in-progress sticky (${errMsg(err)}) — continuing (cosmetic)`,
+        );
+      },
     );
   },
 });
@@ -2043,8 +2045,9 @@ const checkRunCmd = defineCommand({
     if (!isCheckIntent(args.status)) {
       // Best-effort like `announce`: the check-run is an attribution aid, so an unknown status (version
       // skew) warns and exits 0 rather than failing the job the review otherwise proceeds through.
-      process.stderr.write(
-        `::warning::code-review check-run: unrecognized status "${annotationSafe(args.status)}" — expected in_progress, neutral, failure, or cancelled; skipping\n`,
+      annotate(
+        "warning",
+        `code-review check-run: unrecognized status "${args.status}" — expected in_progress, neutral, failure, or cancelled; skipping`,
       );
       return;
     }
@@ -2053,11 +2056,12 @@ const checkRunCmd = defineCommand({
       headSha: args["head-sha"],
       intent: args.status,
       runUrl: args["run-url"],
-    }).catch((err: unknown) =>
-      process.stderr.write(
-        `::warning::code-review check-run: could not upsert the check-run (${annotationSafe(errMsg(err))}) — continuing (attribution aid)\n`,
-      ),
-    );
+    }).catch((err: unknown) => {
+      annotate(
+        "warning",
+        `code-review check-run: could not upsert the check-run (${errMsg(err)}) — continuing (attribution aid)`,
+      );
+    });
   },
 });
 
@@ -2102,11 +2106,12 @@ const reportIncompleteCmd = defineCommand({
       runUrl: args["run-url"],
       headBranch: args["head-branch"],
       cancelled: args.cancelled,
-    }).catch((err: unknown) =>
-      process.stderr.write(
-        `::warning::code-review report-incomplete: could not post the notice (${annotationSafe(errMsg(err))}) — continuing\n`,
-      ),
-    );
+    }).catch((err: unknown) => {
+      annotate(
+        "warning",
+        `code-review report-incomplete: could not post the notice (${errMsg(err)}) — continuing`,
+      );
+    });
   },
 });
 
@@ -2197,20 +2202,17 @@ const parseCommandCmd = defineCommand({
       },
     });
     if (result.kind === "skip") {
-      process.stderr.write(`code-review parse-command: not running — ${result.reason}\n`);
+      logLine(`code-review parse-command: not running — ${result.reason}`);
       process.stdout.write(renderCommandOutputs(result, "UNUSED"));
       return;
     }
     if (result.kind === "error") {
-      process.stderr.write(
-        `${annotationSafe(`::error::code-review parse-command: ${result.reason} — failing the gate`)}\n`,
-      );
+      annotate("error", `code-review parse-command: ${result.reason} — failing the gate`);
       process.stdout.write(renderCommandOutputs(result, "UNUSED"));
       process.exitCode = 1;
       return;
     }
-    for (const note of result.args.notes)
-      process.stderr.write(`code-review parse-command: ${note}\n`);
+    for (const note of result.args.notes) logLine(`code-review parse-command: ${note}`);
     const delim = safeHeredocDelim(result.args.instructions, () => randomBytes(16).toString("hex"));
     process.stdout.write(renderCommandOutputs(result, delim));
   },
@@ -2244,11 +2246,11 @@ const reactCmd = defineCommand({
     const remove = args.remove ? requireReaction(args.remove) : undefined;
     if (add === undefined && remove === undefined)
       fail("react: nothing to do — pass --add and/or --remove");
-    await react({ repo: args.repo, commentId, add, remove }).catch((err: unknown) =>
-      process.stderr.write(
-        `code-review react: reaction update failed (${errMsg(err)}) — continuing (reactions are cosmetic)\n`,
-      ),
-    );
+    await react({ repo: args.repo, commentId, add, remove }).catch((err: unknown) => {
+      logLine(
+        `code-review react: reaction update failed (${errMsg(err)}) — continuing (reactions are cosmetic)`,
+      );
+    });
   },
 });
 
@@ -2285,14 +2287,14 @@ const awaitCiCmd = defineCommand({
       pollIntervalMs: requireWallMs(args["poll-interval"], "--poll-interval", "15s"),
       timeoutMs: requireWallMs(args.timeout, "--timeout", "30m"),
     });
-    process.stderr.write(
+    logLine(
       outcome.kind === "concluded"
-        ? `code-review await-ci: CI run ${String(outcome.runId)} ("${workflowName}") concluded "${outcome.conclusion}"\n`
+        ? `code-review await-ci: CI run ${String(outcome.runId)} ("${workflowName}") concluded "${outcome.conclusion}"`
         : `code-review await-ci: no run named "${workflowName}" concluded before the timeout — not reviewing.${
             outcome.seenNames.length > 0
               ? ` Workflow names seen for this head SHA: ${outcome.seenNames.join(", ")} — check --ci-workflow matches one.`
               : " No workflow runs were seen for this head SHA at all."
-          }\n`,
+          }`,
     );
     process.stdout.write(renderCiOutputs(outcome));
   },
@@ -2380,10 +2382,10 @@ const sandboxConfigCmd = defineCommand({
       // Both paths surface as GitHub annotations (::error:: hard-fails, ::warning:: continues), so the
       // same condition is visible the same way whether or not --strict-host is set.
       if (args["strict-host"]) {
-        process.stderr.write(`::error::${annotationSafe(message)}\n`);
+        annotate("error", message);
         process.exit(1);
       }
-      process.stderr.write(`::warning::${annotationSafe(message)}\n`);
+      annotate("warning", message);
     }
     const config = buildSandboxConfig({
       apiBaseUrl: args["api-base-url"],
@@ -2399,7 +2401,7 @@ const sandboxConfigCmd = defineCommand({
   },
 });
 
-export const main = defineCommand({
+export const main = {
   meta: {
     name: "code-review",
     version: packageVersion,
@@ -2433,9 +2435,31 @@ export const main = defineCommand({
     deadline: deadlineCmd,
     "sandbox-config": sandboxConfigCmd,
   },
-});
+} satisfies CommandDef;
+
+type EagerCommand = Exclude<SubCommandsDef[string], Promise<unknown> | (() => unknown)>;
+
+const withLoggedFailures = (
+  commands: Readonly<Record<string, EagerCommand>>,
+): Record<string, EagerCommand> =>
+  Object.fromEntries(
+    Object.entries(commands).map(([name, command]) => [
+      name,
+      {
+        ...command,
+        run: async (context) => {
+          try {
+            await command.run?.(context);
+          } catch (err) {
+            logLines(inspect(err));
+            process.exit(1);
+          }
+        },
+      } satisfies EagerCommand,
+    ]),
+  );
 
 // Skip auto-invocation under the test runner — tests drive `main` directly via citty's runCommand.
 if (!process.env["VITEST"]) {
-  await runMain(main);
+  await runMain({ ...main, subCommands: withLoggedFailures(main.subCommands) });
 }

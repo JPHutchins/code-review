@@ -100,6 +100,8 @@ import {
   deriveModelHost,
   isKnownModelHost,
   parseExtraEndpoints,
+  splitHosts,
+  type Parsed,
 } from "./sandbox.js";
 import { parseScope } from "./scope.js";
 import { annotate, logLine, logLines } from "./log.js";
@@ -2331,11 +2333,17 @@ const checkScopeCmd = defineCommand({
   },
 });
 
+const acceptedForJail = <T>(parsed: Parsed<T>): T => {
+  if (parsed.kind === "ok") return parsed.value;
+  annotate("error", `code-review sandbox-config: ${parsed.reason}`);
+  return process.exit(1);
+};
+
 const sandboxConfigCmd = defineCommand({
   meta: {
     name: "sandbox-config",
     description:
-      "Emit the sandbox-runtime (srt) settings that jail the untrusted review agent's egress: allow the model host (derived from api_base_url) and the consumer's extra_endpoints; deny all else; hide the runner's logs (and /run, when Unix sockets are allowed) from reads",
+      "Emit the sandbox-runtime (srt) settings that jail the untrusted review agent's egress: allow the model host (derived from api_base_url) and the consumer's extra hosts (the extra_endpoints input or the EXTRA_ENDPOINTS variable); deny all else; hide the runner's logs (and /run, when Unix sockets are allowed) from reads",
   },
   args: {
     "api-base-url": {
@@ -2347,7 +2355,7 @@ const sandboxConfigCmd = defineCommand({
     extra: {
       type: "string",
       description:
-        "Whitespace-separated host[:port] list of extra domains to allow (the extra_endpoints input)",
+        "Whitespace-separated host[:port] list of extra domains to allow (the extra_endpoints input or the EXTRA_ENDPOINTS variable)",
     },
     out: {
       type: "string",
@@ -2370,17 +2378,18 @@ const sandboxConfigCmd = defineCommand({
     },
   },
   run: ({ args }) => {
+    const extraHosts = acceptedForJail(parseExtraEndpoints(args.extra || ""));
     // The jail derives its ONLY egress allowlist entry from api_base_url; a typo now fails OPEN (dials
     // whatever it names). Warn loudly on an unknown host so a misconfiguration is visible in the setup
     // log, or hard-fail under --strict-host. A consumer on a provider outside the built-in set declares
     // it via --known-model-host so it passes while a typo of it does not.
-    const modelHost = deriveModelHost(args["api-base-url"]);
+    const modelHost = acceptedForJail(deriveModelHost(args["api-base-url"]));
     // Both --known-model-host AND --extra count as declared: extra_endpoints already allowlists a
     // consumer's self-hosted model host through this same jail (and the reusable documents that use),
     // so treating it as known avoids warning on a host the admin explicitly vouched for.
     const declaredHosts = [
-      ...(args["known-model-host"] ? parseExtraEndpoints(args["known-model-host"]) : []),
-      ...(args.extra ? parseExtraEndpoints(args.extra) : []),
+      ...(args["known-model-host"] ? splitHosts(args["known-model-host"]) : []),
+      ...extraHosts,
     ];
     if (!isKnownModelHost(modelHost, declaredHosts)) {
       const message = `code-review sandbox-config: derived model host "${modelHost}" is not a well-known or declared host — the jail will allow egress to it and send MODEL_API_KEY there; verify api_base_url is correct`;
@@ -2393,8 +2402,8 @@ const sandboxConfigCmd = defineCommand({
       annotate("warning", message);
     }
     const config = buildSandboxConfig({
-      apiBaseUrl: args["api-base-url"],
-      extra: args.extra,
+      modelHost,
+      extraHosts,
       allowUnixSockets: args["allow-unix-sockets"],
     });
     const json = `${JSON.stringify(config, null, 2)}\n`;

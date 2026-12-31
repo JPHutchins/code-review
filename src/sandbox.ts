@@ -5,6 +5,8 @@
 // job token, not the throwaway runner's disk — so the agent still reads the worktree and writes its
 // draft freely.
 
+import { quoted } from "./util.js";
+
 export interface SandboxConfig {
   readonly network: {
     readonly allowedDomains: readonly string[];
@@ -19,18 +21,36 @@ export interface SandboxConfig {
   };
 }
 
+export type Parsed<T> =
+  | { readonly kind: "ok"; readonly value: T }
+  | { readonly kind: "refused"; readonly reason: string };
+
 // The model host from api_base_url (ANTHROPIC_BASE_URL) — the single source of truth for the endpoint
 // the CLI dials, rather than a hardcoded vendor. Bare hostname (no scheme/port/path) to match the
-// proxy's hostname rule. Throws rather than yield an empty entry that would deny the model itself.
-export const deriveModelHost = (apiBaseUrl: string): string => {
-  const host = URL.canParse(apiBaseUrl) ? new URL(apiBaseUrl).hostname : "";
-  if (host === "") {
-    throw new Error(
-      `could not derive the model host from api_base_url ${JSON.stringify(apiBaseUrl)} — expected a URL like https://api.deepseek.com/anthropic`,
-    );
-  }
-  return host;
+// proxy's hostname rule. Refuses rather than yield an entry that would deny the model itself.
+export const deriveModelHost = (apiBaseUrl: string): Parsed<string> => {
+  const host =
+    /^\s*https?:\/\//i.test(apiBaseUrl) && URL.canParse(apiBaseUrl)
+      ? new URL(apiBaseUrl).hostname
+      : "";
+  return isJailHost(host) && !host.startsWith("*")
+    ? { kind: "ok", value: host }
+    : {
+        kind: "refused",
+        reason: `could not derive the model host from api_base_url ${quoted(apiBaseUrl)} — expected a URL like https://api.deepseek.com/anthropic, whose host is ${JAIL_HOST_FORM}`,
+      };
 };
+
+const JAIL_HOST_FORM = "a dotted name such as pypi.org";
+
+// What sandbox-runtime both loads and can match: one entry that its schema rejects keeps the jail from
+// starting, and a name that differs from its URL-parsed form, apart from case, is never the one a
+// request carries.
+const isJailHost = (host: string): boolean =>
+  host.length <= 255 &&
+  /^(?!-)(?:localhost|(?:\*\.)?[\w-]+(?:\.[\w-]+)+)$/.test(host) &&
+  URL.canParse(`http://${host}`) &&
+  new URL(`http://${host}`).hostname === host.toLowerCase();
 
 // Built-in model-provider host suffixes the derived allowlist entry is expected to match. The jail
 // auto-derives its sole egress allowlist from api_base_url, so a typo'd or stale value now fails OPEN —
@@ -55,14 +75,26 @@ export const isKnownModelHost = (host: string, declared: readonly string[] = [])
   );
 };
 
-// The consumer's extra_endpoints: the same whitespace-separated host[:port] list they already pass to
+// The consumer's extra hosts (a reusable workflow's extra_endpoints input, the copied example's
+// EXTRA_ENDPOINTS variable): the same whitespace-separated host[:port] list they already pass to
 // harden-runner. Ports are dropped — the proxy matches on hostname (the only form validated on the
 // runner), and for HTTPS-only egress a port scope adds nothing.
-export const parseExtraEndpoints = (extra: string): readonly string[] =>
-  extra
-    .split(/\s+/)
-    .map((token) => token.replace(/:\d+$/, ""))
-    .filter((token) => token.length > 0);
+export const parseExtraEndpoints = (extra: string): Parsed<readonly string[]> => {
+  const refused = splitWords(extra).filter((word) => !isJailHost(withoutPort(word)));
+  return refused.length === 0
+    ? { kind: "ok", value: splitHosts(extra) }
+    : {
+        kind: "refused",
+        reason: `the jail cannot allow the extra host(s) ${refused.map(quoted).join(", ")} — expected a list separated by spaces, each one ${JAIL_HOST_FORM}, with an optional leading "*." and an optional :port`,
+      };
+};
+
+export const splitHosts = (hosts: string): readonly string[] => splitWords(hosts).map(withoutPort);
+
+const splitWords = (text: string): readonly string[] =>
+  text.split(/\s+/).filter((word) => word.length > 0);
+
+const withoutPort = (host: string): string => host.replace(/:\d+$/, "");
 
 // The system logs are always masked inside the jail: setup steps log under sudo, and sudo records each
 // command line, environment included (a Nix installer's carries the job token), where the runner user
@@ -70,14 +102,12 @@ export const parseExtraEndpoints = (extra: string): readonly string[] =>
 // /run: the host's root daemons there (systemd-resolved over varlink or D-Bus, which would carry DNS out
 // of the jail, snapd, journald, PID 1's notify socket) stay out of reach.
 export const buildSandboxConfig = (opts: {
-  readonly apiBaseUrl: string;
-  readonly extra?: string;
+  readonly modelHost: string;
+  readonly extraHosts?: readonly string[];
   readonly allowUnixSockets?: boolean;
 }): SandboxConfig => ({
   network: {
-    allowedDomains: [
-      ...new Set([deriveModelHost(opts.apiBaseUrl), ...parseExtraEndpoints(opts.extra ?? "")]),
-    ],
+    allowedDomains: [...new Set([opts.modelHost, ...(opts.extraHosts ?? [])])],
     deniedDomains: [],
     ...(opts.allowUnixSockets === true ? { allowAllUnixSockets: true as const } : {}),
   },

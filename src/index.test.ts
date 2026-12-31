@@ -2956,16 +2956,17 @@ describe("cli — sandbox-config derived-host validation (issue #129)", () => {
   });
 
   it("treats a model host declared via --extra as known too (the documented self-hosted case) (#137 review)", async () => {
-    const { stderr, exitCode } = await runCli([
+    const { stdout, stderr, exitCode } = await runCli([
       "sandbox-config",
       "--api-base-url",
       "https://models.internal.example/v1",
       "--extra",
-      "models.internal.example",
+      "models.internal.example pypi.org:443",
       "--strict-host",
     ]);
     expect(exitCode).toBeNull();
     expect(stderr).not.toContain("::warning::");
+    expect(stdout).toMatch(/"allowedDomains": \[\s*"models.internal.example",\s*"pypi.org"\s*\]/);
   });
 
   it("emits the unknown-host failure as a ::error:: annotation under --strict-host (#137 review)", async () => {
@@ -2977,6 +2978,27 @@ describe("cli — sandbox-config derived-host validation (issue #129)", () => {
     ]);
     expect(exitCode).toBe(1);
     expect(stderr).toContain("::error::");
+  });
+});
+
+describe("cli — sandbox-config refuses what the jail cannot use", () => {
+  const errorOf = async (...args: readonly string[]): Promise<string> => {
+    const { stdout, stderr, exitCode } = await runCli(["sandbox-config", ...args]);
+    expect(exitCode).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(/^::error::[^\n]*\n$/);
+    return stderr;
+  };
+
+  it("names every refused extra host in one error, ahead of an unknown model host", async () => {
+    const url = ["--api-base-url", "https://api.mistake.example", "--strict-host"];
+    const stderr = await errorOf(...url, "--extra", "pypi.org, a.org https://z.org\u200b");
+    expect(stderr).toContain('"pypi.org,", "https://z.org\\u{200b}"');
+  });
+
+  it("names the api_base_url whose host the jail would not load", async () => {
+    const stderr = await errorOf("--api-base-url", "http://gateway:8080/\u00a0");
+    expect(stderr).toContain('api_base_url "http://gateway:8080/\\u{a0}"');
   });
 });
 

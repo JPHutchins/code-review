@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   allWorkflows,
+  jobOf,
   parsedWorkflows,
   readRepoFile,
   stepsOf,
@@ -1665,8 +1666,9 @@ describe("finalize — every way the review and comment jobs end settles the sti
       return found!.script;
     };
 
-    it(`${workflowPath}: waits for announce, whose notice would replace its own`, () => {
-      expect(workflowAt(WORKFLOWS, workflowPath).jobs["finalize"]?.needs).toContain("announce");
+    it(`${workflowPath}: waits for the jobs it settles, and for announce, whose notice would replace its own`, () => {
+      const { needs } = jobOf(workflowAt(WORKFLOWS, workflowPath), "finalize");
+      expect([needs].flat().toSorted()).toEqual(["announce", "comment", "review"]);
     });
 
     it.each([
@@ -1695,4 +1697,69 @@ describe("finalize — every way the review and comment jobs end settles the sti
       expect(callsOf(script(), { review, comment, posted })).toEqual(expected);
     });
   }
+});
+
+describe("step outputs — written whether the CLI succeeds or fails", () => {
+  const copies = [".github/workflows/review-reusable.yaml", "examples/workflows/review.yaml"];
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  const resultOf = (
+    { env, run = "" }: Step,
+    cli: string,
+    inputs: Readonly<Record<string, string>>,
+  ): { readonly status: number | null; readonly written: Readonly<Record<string, string>> } => {
+    const root = mkdtempSync(join(tmpdir(), "outputs-"));
+    roots.push(root);
+    writeFileSync(join(root, "code-review"), `#!/usr/bin/env bash\n${cli}\n`, { mode: 0o755 });
+    writeFileSync(join(root, "out"), "");
+    const { status } = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
+      cwd: root,
+      env: {
+        ...Object.fromEntries(Object.keys(env ?? {}).map((name) => [name, ""])),
+        ...inputs,
+        HOME: root,
+        PATH: `${root}:${process.env["PATH"] ?? ""}`,
+        RUNNER_TEMP: root,
+        GATHER_DIR: root,
+        FINDINGS_DIR: root,
+        GITHUB_ENV: join(root, "env"),
+        GITHUB_OUTPUT: join(root, "out"),
+      },
+    });
+    const lines = readFileSync(join(root, "out"), "utf-8").matchAll(/^(\w+)=(.*)$/gm);
+    return {
+      status,
+      written: Object.fromEntries(Array.from(lines, ([, name = "", value = ""]) => [name, value])),
+    };
+  };
+
+  it.each([
+    ["Gather review inputs", {}, "exit 1", 1, { skip: "false", staged_job_logs: "0" }],
+    ["Gather review inputs", {}, "exit 0", 0, { skip: "false", staged_job_logs: "0" }],
+    ["Gather review inputs", {}, "echo skip=true", 0, { skip: "true", staged_job_logs: "0" }],
+    [
+      "Gather review inputs",
+      {},
+      "echo staged_job_logs=3",
+      0,
+      { skip: "false", staged_job_logs: "3" },
+    ],
+    ["Phase 2 — agentic review", {}, "exit 1", 1, { route: "" }],
+    ["Phase 2 — agentic review", {}, "exit 0", 0, { route: "mechanic" }],
+    ["Phase 2 — agentic review", { CONCLUSION: "success" }, "exit 0", 0, { route: "full review" }],
+    ["Assemble findings", {}, "exit 1", 1, { has_findings: "false" }],
+    ["Assemble findings", {}, `echo '{"findings":[]}'`, 0, { has_findings: "true" }],
+    ["Post the review", {}, "exit 1", 1, { posted: "" }],
+    ["Post the review", {}, 'echo posted=true >> "$GITHUB_OUTPUT"; exit 1', 1, { posted: "true" }],
+    ["Post the review", {}, 'echo posted=false >> "$GITHUB_OUTPUT"', 0, { posted: "false" }],
+    ["Post the review", {}, "exit 0", 0, { posted: "true" }],
+  ])("%s with %j, when the CLI runs `%s`", (name, inputs, cli, status, written) => {
+    for (const workflowPath of copies)
+      expect
+        .soft(resultOf(stepNamed(workflowPath, name), cli, inputs), workflowPath)
+        .toEqual({ status, written });
+  });
 });

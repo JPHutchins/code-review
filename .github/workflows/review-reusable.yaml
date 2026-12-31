@@ -658,6 +658,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "staged_job_logs=0" >> "$GITHUB_OUTPUT"
           # Gather stages every review input OUTSIDE the PR-writable worktree (the $DRAFT/$SCHEMA_FILE
           # pattern) — the checkout can never clobber a gathered file, and a PR can never plant one.
           # The definition point for the dirs: GITHUB_ENV carries them across steps. Two defensive
@@ -964,6 +966,7 @@ jobs:
           DIALOGUE: ${{ inputs.dialogue }}
         run: |
           set -euo pipefail
+          echo "route=" >> "$GITHUB_OUTPUT"
 
           # $DRAFT lives in the runner's temp dir, outside the checked-out worktree — a PR diff can
           # `git apply` a file into the repo (e.g. a planted findings-draft.json), but never into
@@ -1475,6 +1478,7 @@ jobs:
           REASONS: ${{ steps.triage.outputs.reasons }}
         run: |
           set -euo pipefail
+          echo "has_findings=false" >> "$GITHUB_OUTPUT"
           # Defaults here too: on a pre-gather failure the gather step never ran, so GITHUB_ENV has
           # no FINDINGS_DIR — the setup-failed notice path must still reach a directory.
           FINDINGS_DIR="${FINDINGS_DIR:-$RUNNER_TEMP/findings}"
@@ -1563,8 +1567,8 @@ jobs:
     if: ${{ always() && needs.review.outputs.has_findings == 'true' }}
     # posted is written by `code-review post` ITSELF at the sticky landmark (directly into the
     # step's GITHUB_OUTPUT the moment the sticky lands), so the signal means "the review LANDED"
-    # even when the inline delivery below later exits non-zero. The step's trailing echo covers
-    # pinned CLIs that predate the landmark write (exit-0 semantics for that window).
+    # even when the inline delivery below later exits non-zero. The step's trailing echoes
+    # cover a CLI that wrote no signal.
     outputs:
       posted: ${{ steps.post.outputs.posted }}
     runs-on: ubuntu-latest
@@ -1798,9 +1802,9 @@ jobs:
           # posted=true on EVERY sticky landing (the main path, the notice paths, and the
           # leave-in-place exits) and posted=false on the no-open-PR exits; a missing key after exit 0
           # falls back to the exit status (a pre-landmark CLI, an early-exit path, or a failed signal
-          # write); a missing key after a FAILED post reads honestly as unposted — the one window (a
-          # sticky-landed post whose inline delivery failed, under a pre-landmark CLI) closes when
-          # the landmark write ships and the pin advances.
+          # write); a missing key after a FAILED post is written empty, which reads honestly as
+          # unposted — the one window (a sticky-landed post whose inline delivery failed, under a
+          # pre-landmark CLI) closes when the landmark write ships and the pin advances.
           if grep -q "^posted=" "${GITHUB_OUTPUT:-}" 2>/dev/null; then
             :
           elif [ "$POST_RC" = "0" ]; then
@@ -1808,6 +1812,7 @@ jobs:
             echo "posted=true" >> "$GITHUB_OUTPUT" || true
           else
             echo "::warning::the post failed without a posted signal — the review reads as unposted for this window"
+            echo "posted=" >> "$GITHUB_OUTPUT" || true
           fi
           # A breadcrumb review-object POST failure is a degraded-but-complete round; the post CLI
           # emits its own ::warning:: annotation at the degradation site (issue #223), so every

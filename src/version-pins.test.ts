@@ -568,22 +568,21 @@ describe("the jailed review's runner", () => {
       (step) => step.id === "jail" || step.run?.includes("@anthropic-ai/sandbox-runtime") === true,
     );
 
-  const sites = () =>
-    allWorkflows().flatMap((path) =>
-      Object.entries(workflowOf(path).jobs).flatMap(([name, job]) =>
-        setsUpTheJail(job) ? [{ path, name, runsOn: job["runs-on"], steps: job.steps }] : [],
-      ),
-    );
+  const sites = allWorkflows().flatMap((path) =>
+    Object.entries(workflowOf(path).jobs).flatMap(([name, job]) =>
+      setsUpTheJail(job) ? [{ path, name, runsOn: job["runs-on"], steps: job.steps }] : [],
+    ),
+  );
 
   it(`every job that sets up the jail runs on ${JAIL_RUNNER}`, () => {
     // Exactly these sites: adding, renaming or losing a jail is a deliberate edit here, never a
     // detection outcome.
-    expect(sites().map((site) => `${site.path} → ${site.name}`)).toEqual([
+    expect(sites.map((site) => `${site.path} → ${site.name}`)).toEqual([
       ".github/workflows/review-reusable.yaml → review",
       "examples/workflows/review.yaml → review",
     ]);
     expect(
-      sites()
+      sites
         .filter((site) => site.runsOn !== JAIL_RUNNER)
         .map((site) => `${site.path} → ${site.name}: runs-on ${JSON.stringify(site.runsOn)}`),
     ).toEqual([]);
@@ -597,10 +596,10 @@ describe("the jailed review's runner", () => {
       });
       return `${String(status)} ${stdout.slice(0, 9)}`;
     };
-    for (const { path, steps } of sites()) {
+    for (const { path, steps } of sites) {
       const [refusal = {}, ...later] = steps;
-      expect(refusal, path).toEqual(sites()[0]?.steps[0]);
-      expect(Object.keys(refusal), path).toEqual(["name", "id", "run"]);
+      expect(refusal, path).toEqual(sites[0]?.steps[0]);
+      expect(Object.keys(refusal).toSorted(), path).toEqual(["id", "name", "run"]);
       expect(resultOf(refusal, "github-hosted"), path).toBe("0 ");
       for (const environment of ["self-hosted", "other", "", undefined])
         expect(resultOf(refusal, environment), path).toBe("1 ::error::");
@@ -609,5 +608,14 @@ describe("the jailed review's runner", () => {
       const isUngated = (step: Step): boolean => runsAfterAFailureOf(gates, step);
       expect(later.filter(isUngated), path).toEqual([]);
     }
+  });
+
+  it("every copy gives its steps the same conditions, except for those on the inputs of the reusable workflow", () => {
+    const conditionsOf = (steps: readonly Step[] = []): readonly unknown[] =>
+      steps
+        .filter((step) => step.if !== undefined && !/^inputs\.[^&|]+$/.test(expressionOf(step.if)))
+        .map(({ name, uses, if: condition }) => [name ?? uses?.split("@")[0], condition]);
+    for (const { path, steps } of sites)
+      expect(conditionsOf(steps), path).toEqual(conditionsOf(sites[0]?.steps));
   });
 });

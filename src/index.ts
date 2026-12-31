@@ -4,7 +4,7 @@
 /* eslint-disable @typescript-eslint/require-await */
 // citty requires async run() even when the body has no explicit await
 
-import { type CommandDef, defineCommand, runMain, type SubCommandsDef } from "citty";
+import { type ArgsDef, type CommandDef, defineCommand, runMain, type SubCommandsDef } from "citty";
 import { copyFileSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
@@ -103,6 +103,7 @@ import {
   splitHosts,
   type Parsed,
 } from "./sandbox.js";
+import { argumentsRefusal } from "./flags.js";
 import { parseScope } from "./scope.js";
 import { annotate, logLine, logLines } from "./log.js";
 import { asRecord, errMsg, readFileOrNull, tryParseJson } from "./util.js";
@@ -2339,45 +2340,51 @@ const acceptedForJail = <T>(parsed: Parsed<T>): T => {
   return process.exit(1);
 };
 
+const sandboxConfigArgs = {
+  "api-base-url": {
+    type: "string",
+    description: "The model endpoint the CLI dials (ANTHROPIC_BASE_URL) — its host is allowlisted",
+    required: true,
+  },
+  extra: {
+    type: "string",
+    description:
+      "Whitespace-separated host[:port] list of extra domains to allow (the extra_endpoints input or the EXTRA_ENDPOINTS variable)",
+  },
+  out: {
+    type: "string",
+    description: "Write the settings JSON here instead of stdout",
+  },
+  "known-model-host": {
+    type: "string",
+    description:
+      "Additional model HOST(S) to treat as known (space-separated bare hostnames, not URLs) — the consumer's declared host(s) for a provider outside the built-in set; a derived host outside the built-ins and this list warns (or fails under --strict-host)",
+  },
+  "strict-host": {
+    type: "boolean",
+    description:
+      "Fail (instead of warning) when the model host derived from api_base_url is not a well-known or declared host — closes the fail-open-on-typo gap where a mistyped api_base_url would still be allowlisted and sent the key",
+  },
+  "allow-unix-sockets": {
+    type: "boolean",
+    description:
+      "Let the jailed agent open Unix sockets (a Nix project's daemon), with /run masked inside the jail; pass it only after the host has closed every other socket the runner user can reach",
+  },
+} satisfies ArgsDef;
+
 const sandboxConfigCmd = defineCommand({
   meta: {
     name: "sandbox-config",
     description:
       "Emit the sandbox-runtime (srt) settings that jail the untrusted review agent's egress: allow the model host (derived from api_base_url) and the consumer's extra hosts (the extra_endpoints input or the EXTRA_ENDPOINTS variable); deny all else; hide the runner's logs (and /run, when Unix sockets are allowed) from reads",
   },
-  args: {
-    "api-base-url": {
-      type: "string",
-      description:
-        "The model endpoint the CLI dials (ANTHROPIC_BASE_URL) — its host is allowlisted",
-      required: true,
-    },
-    extra: {
-      type: "string",
-      description:
-        "Whitespace-separated host[:port] list of extra domains to allow (the extra_endpoints input or the EXTRA_ENDPOINTS variable)",
-    },
-    out: {
-      type: "string",
-      description: "Write the settings JSON here instead of stdout",
-    },
-    "known-model-host": {
-      type: "string",
-      description:
-        "Additional model HOST(S) to treat as known (space-separated bare hostnames, not URLs) — the consumer's declared host(s) for a provider outside the built-in set; a derived host outside the built-ins and this list warns (or fails under --strict-host)",
-    },
-    "strict-host": {
-      type: "boolean",
-      description:
-        "Fail (instead of warning) when the model host derived from api_base_url is not a well-known or declared host — closes the fail-open-on-typo gap where a mistyped api_base_url would still be allowlisted and sent the key",
-    },
-    "allow-unix-sockets": {
-      type: "boolean",
-      description:
-        "Let the jailed agent open Unix sockets (a Nix project's daemon), with /run masked inside the jail; pass it only after the host has closed every other socket the runner user can reach",
-    },
-  },
-  run: ({ args }) => {
+  args: sandboxConfigArgs,
+  run: ({ args, rawArgs }) => {
+    const refusal = argumentsRefusal(rawArgs, args._, sandboxConfigArgs);
+    if (refusal !== undefined) {
+      annotate("error", `code-review sandbox-config: ${refusal}`);
+      process.exit(1);
+    }
     const extraHosts = acceptedForJail(parseExtraEndpoints(args.extra || ""));
     // The jail derives its ONLY egress allowlist entry from api_base_url; a typo now fails OPEN (dials
     // whatever it names). Warn loudly on an unknown host so a misconfiguration is visible in the setup

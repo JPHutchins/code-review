@@ -3000,6 +3000,47 @@ describe("cli — sandbox-config refuses what the jail cannot use", () => {
     const stderr = await errorOf("--api-base-url", "http://gateway:8080/\u00a0");
     expect(stderr).toContain('api_base_url "http://gateway:8080/\\u{a0}"');
   });
+
+  it.each([
+    ["--extra", ["a.org", "--extra", "b.org"]],
+    ["--known-model-host", ["a.org", "--known-model-host=b.org"]],
+    ["--api-base-url", ["https://api.deepseek.com"]],
+    ["--allow-unix-sockets", ["--allow-unix-sockets"]],
+    ["--strict-host", ["--no-strict-host"]],
+  ])("names the repeated flag %s, followed by %j", async (flag, rest) => {
+    const url = ["--api-base-url", "https://api.anthropic.com"];
+    expect(await errorOf(...url, flag, ...rest)).toContain(`: ${flag} given`);
+  });
+
+  it.each([
+    [["--extra", "- pypi.org"], "- pypi.org"],
+    [["--extra", "--strict-host", "--strict-host"], "--strict-host"],
+    [["--known-model-host", "--allow-unix-sockets"], "--allow-unix-sockets"],
+    [["--out", "-"], "-"],
+    [["--extra", "a.org", "b.org"], "b.org"],
+    [["--extra", "a.org", "-pypi.org"], "-pypi.org"],
+    [["-extra", "a.org"], "-extra"],
+    [["-no-strict-host"], "-no-strict-host"],
+    [["---strict-host"], "---strict-host"],
+    [["--=x"], "--=x"],
+    [["--strict-host", "007"], "7"],
+    [["--allow-unix-sockets=no"], "no"],
+    [["--allow-unix-sockets="], "--allow-unix-sockets="],
+    [["--strict-host", ""], "0"],
+    [["--strictHost", "0"], "--strictHost"],
+    [["--knownModelHost", "a.org"], "--knownModelHost"],
+    [["--allowUnixSockets=true"], "--allowUnixSockets=true"],
+    [["--no-extra=a.org"], "--no-extra=a.org"],
+  ])("quotes the argument that %j would lose", async (rest, lost) => {
+    const stderr = await errorOf("--api-base-url", "https://api.anthropic.com", ...rest);
+    expect(stderr).toContain(`argument(s) ${JSON.stringify(lost)} `);
+  });
+
+  it("takes a newer workflow's unknown flag, an empty argument and a boolean's value", async () => {
+    const url = ["", "--extra=", "--api-base-url=https://api.anthropic.com", "--newFlag", "value"];
+    const { exitCode } = await runCli(["sandbox-config", ...url, "--allow-unix-sockets", "true"]);
+    expect(exitCode).toBeNull();
+  });
 });
 
 describe("cli — notice --sandbox-config (issue #97)", () => {

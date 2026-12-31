@@ -659,6 +659,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "staged_job_logs=0" >> "$GITHUB_OUTPUT"
           # Gather stages every review input OUTSIDE the PR-writable worktree (the $DRAFT/$SCHEMA_FILE
           # pattern) — the checkout can never clobber a gathered file, and a PR can never plant one.
           # The definition point for the dirs: GITHUB_ENV carries them across steps. Two defensive
@@ -965,6 +966,7 @@ jobs:
           DIALOGUE: ${{ inputs.dialogue }}
         run: |
           set -euo pipefail
+          echo "route=" >> "$GITHUB_OUTPUT"
 
           # $DRAFT lives in the runner's temp dir, outside the checked-out worktree — a PR diff can
           # `git apply` a file into the repo (e.g. a planted findings-draft.json), but never into

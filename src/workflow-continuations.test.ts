@@ -1721,6 +1721,8 @@ describe("step outputs — written whether the CLI succeeds or fails", () => {
         HOME: root,
         PATH: `${root}:${process.env["PATH"] ?? ""}`,
         RUNNER_TEMP: root,
+        GATHER_DIR: root,
+        FINDINGS_DIR: root,
         GITHUB_ENV: join(root, "env"),
         GITHUB_OUTPUT: join(root, "out"),
       },
@@ -1733,10 +1735,19 @@ describe("step outputs — written whether the CLI succeeds or fails", () => {
   };
 
   it.each([
-    ["Gather review inputs", {}, "exit 1", 1, { skip: "false" }],
-    ["Gather review inputs", {}, "exit 0", 0, { skip: "false" }],
-    ["Gather review inputs", {}, "echo skip=true", 0, { skip: "true" }],
-    ["Gather review inputs", {}, "echo skip=false", 0, { skip: "false" }],
+    ["Gather review inputs", {}, "exit 1", 1, { skip: "false", staged_job_logs: "0" }],
+    ["Gather review inputs", {}, "exit 0", 0, { skip: "false", staged_job_logs: "0" }],
+    ["Gather review inputs", {}, "echo skip=true", 0, { skip: "true", staged_job_logs: "0" }],
+    [
+      "Gather review inputs",
+      {},
+      "echo staged_job_logs=3",
+      0,
+      { skip: "false", staged_job_logs: "3" },
+    ],
+    ["Phase 2 — agentic review", {}, "exit 1", 1, { route: "" }],
+    ["Phase 2 — agentic review", {}, "exit 0", 0, { route: "mechanic" }],
+    ["Phase 2 — agentic review", { CONCLUSION: "success" }, "exit 0", 0, { route: "full review" }],
     ["Assemble findings", {}, "exit 1", 1, { has_findings: "false" }],
     ["Assemble findings", {}, `echo '{"findings":[]}'`, 0, { has_findings: "true" }],
     ["Post the review", {}, "exit 1", 1, { posted: "" }],

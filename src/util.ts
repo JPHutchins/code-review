@@ -12,6 +12,12 @@ import type { ModelUsageEntry } from "./schema.js";
 // Collapse line breaks so an untrusted interpolation (e.g. `gh` stderr) can't break out of one.
 export const annotationSafe = (msg: string): string => msg.replaceAll(/[\r\n]+/g, " ");
 
+export const quoted = (text: string): string =>
+  JSON.stringify(text).replace(
+    /(?! )[\p{C}\p{Z}]/gu,
+    (invisible) => `\\u{${invisible.codePointAt(0)?.toString(16) ?? ""}}`,
+  );
+
 // A caller declares a model's real context window to the agent CLI by suffixing the id it configures
 // (`deepseek-v4-pro[1m]`). The CLI strips that before the request and it is absent from the price
 // map, so it is a directive rather than part of the model's identity — but the CLI does key its own

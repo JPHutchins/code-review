@@ -4,18 +4,33 @@ import {
   parseExtraEndpoints,
   buildSandboxConfig,
   isKnownModelHost,
+  type Parsed,
 } from "./sandbox.js";
+
+const ok = <T>(value: T): Parsed<T> => ({ kind: "ok", value });
 
 describe("deriveModelHost", () => {
   it("strips scheme, path, and port to a bare hostname", () => {
-    expect(deriveModelHost("https://api.deepseek.com/anthropic")).toBe("api.deepseek.com");
-    expect(deriveModelHost("https://api.anthropic.com")).toBe("api.anthropic.com");
-    expect(deriveModelHost("https://gw.example.com:8443/v1/messages")).toBe("gw.example.com");
+    expect(deriveModelHost("https://api.deepseek.com/anthropic")).toEqual(ok("api.deepseek.com"));
+    expect(deriveModelHost(" \nhttps://api.anthropic.com")).toEqual(ok("api.anthropic.com"));
+    expect(deriveModelHost("https://gw.example.com:8443/v1/messages")).toEqual(
+      ok("gw.example.com"),
+    );
+    expect(deriveModelHost("http://localhost:8080")).toEqual(ok("localhost"));
   });
 
-  it("throws on a value that is not a parseable URL", () => {
-    expect(() => deriveModelHost("api.deepseek.com")).toThrow(/could not derive the model host/);
-    expect(() => deriveModelHost("")).toThrow(/could not derive the model host/);
+  it.each([
+    "api.deepseek.com",
+    "",
+    "http://gateway:8080",
+    "http://[::1]:8080",
+    "https://*.deepseek.com",
+    "htps://api.deepseek.com",
+  ])("refuses %j, which names no host that the jail loads", (apiBaseUrl) => {
+    expect(deriveModelHost(apiBaseUrl)).toEqual({
+      kind: "refused",
+      reason: expect.stringContaining(`api_base_url ${JSON.stringify(apiBaseUrl)}`) as string,
+    });
   });
 });
 
@@ -50,26 +65,40 @@ describe("isKnownModelHost (issue #129 — fail loud on a typo'd api_base_url)",
 });
 
 describe("parseExtraEndpoints", () => {
-  it("splits on any whitespace and drops empty tokens", () => {
-    expect(parseExtraEndpoints("pypi.org:443  files.pythonhosted.org:443")).toEqual([
-      "pypi.org",
-      "files.pythonhosted.org",
-    ]);
-    expect(parseExtraEndpoints("")).toEqual([]);
-    expect(parseExtraEndpoints("   ")).toEqual([]);
+  it.each([
+    ["pypi.org:443  files.pythonhosted.org:443", "pypi.org files.pythonhosted.org"],
+    ["", ""],
+    ["   ", ""],
+    [
+      "pypi.org:443 files.pythonhosted.org:443 release-assets.githubusercontent.com:443 *.actions.githubusercontent.com:443",
+      "pypi.org files.pythonhosted.org release-assets.githubusercontent.com *.actions.githubusercontent.com",
+    ],
+    ["*.github.com\nPyPI.org\tregistry.internal", "*.github.com PyPI.org registry.internal"],
+    ["localhost:8000 10.0.0.1:8080 my_host.example.org", "localhost 10.0.0.1 my_host.example.org"],
+  ])("splits %j on any whitespace and drops each :port", (extra, hosts) => {
+    expect(parseExtraEndpoints(extra)).toEqual(ok(hosts === "" ? [] : hosts.split(" ")));
   });
 
-  it("drops a trailing :port but keeps the hostname", () => {
-    expect(parseExtraEndpoints("cache.nixos.org:443")).toEqual(["cache.nixos.org"]);
-    expect(parseExtraEndpoints("registry.internal")).toEqual(["registry.internal"]);
+  it.each(
+    `pypi.org, a.org,b.org pypi.org; "pypi.org" https://z.org z.org/simple pypi.org. .pypi.org a..org
+     pypi.org:* registry [::1]:443 ::1 127.1 10.0.0.256 bücher.example * *.org *pypi.org *.*.org *.0.0.1 - -a.org ${"a.".repeat(127)}org`.split(
+      /\s+/,
+    ),
+  )("refuses %s by name, beside a host it accepts", (host) => {
+    const parsed = parseExtraEndpoints(`good.example.org ${host}`);
+    expect(parsed).toEqual({
+      kind: "refused",
+      reason: expect.stringContaining(` ${JSON.stringify(host)} `) as string,
+    });
+    expect(parsed).not.toHaveProperty("reason", expect.stringContaining("good.example.org"));
   });
 });
 
 describe("buildSandboxConfig", () => {
   it("allows the model host and the consumer's extras, deduped", () => {
     const config = buildSandboxConfig({
-      apiBaseUrl: "https://api.deepseek.com/anthropic",
-      extra: "pypi.org:443 files.pythonhosted.org:443",
+      modelHost: "api.deepseek.com",
+      extraHosts: ["pypi.org", "files.pythonhosted.org"],
     });
     expect(config.network.allowedDomains).toEqual([
       "api.deepseek.com",
@@ -81,19 +110,19 @@ describe("buildSandboxConfig", () => {
 
   it("deduplicates a model host that repeats an extra", () => {
     const config = buildSandboxConfig({
-      apiBaseUrl: "https://api.deepseek.com/anthropic",
-      extra: "api.deepseek.com:443 pypi.org",
+      modelHost: "api.deepseek.com",
+      extraHosts: ["api.deepseek.com", "pypi.org"],
     });
     expect(config.network.allowedDomains).toEqual(["api.deepseek.com", "pypi.org"]);
   });
 
   it("needs no extras — the model host is the whole default allowlist, with no GitHub host", () => {
-    const config = buildSandboxConfig({ apiBaseUrl: "https://api.anthropic.com" });
+    const config = buildSandboxConfig({ modelHost: "api.anthropic.com" });
     expect(config.network.allowedDomains).toEqual(["api.anthropic.com"]);
   });
 
   it("disables filesystem isolation except for the system logs (a network jail)", () => {
-    const config = buildSandboxConfig({ apiBaseUrl: "https://api.deepseek.com" });
+    const config = buildSandboxConfig({ modelHost: "api.deepseek.com" });
     expect(config.filesystem).toEqual({
       allowRead: [],
       denyRead: ["/var/log", "/run/log"],
@@ -111,7 +140,7 @@ describe("buildSandboxConfig — Unix sockets for a Nix project's daemon", () =>
     "keeps every Unix socket closed and masks only the system logs %s",
     (_case, allowUnixSockets) => {
       const config = buildSandboxConfig({
-        apiBaseUrl: "https://api.deepseek.com/anthropic",
+        modelHost: "api.deepseek.com",
         ...(allowUnixSockets !== undefined ? { allowUnixSockets } : {}),
       });
       expect(config.network).not.toHaveProperty("allowAllUnixSockets");
@@ -121,7 +150,7 @@ describe("buildSandboxConfig — Unix sockets for a Nix project's daemon", () =>
 
   it("opens Unix sockets only together with /run masked inside the jail, the logs still masked", () => {
     const config = buildSandboxConfig({
-      apiBaseUrl: "https://api.deepseek.com/anthropic",
+      modelHost: "api.deepseek.com",
       allowUnixSockets: true,
     });
     expect(config.network.allowAllUnixSockets).toBe(true);

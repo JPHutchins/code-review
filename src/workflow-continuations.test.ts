@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   allWorkflows,
+  jobOf,
   parsedWorkflows,
   readRepoFile,
   stepsOf,
@@ -1665,8 +1666,9 @@ describe("finalize — every way the review and comment jobs end settles the sti
       return found!.script;
     };
 
-    it(`${workflowPath}: waits for announce, whose notice would replace its own`, () => {
-      expect(workflowAt(WORKFLOWS, workflowPath).jobs["finalize"]?.needs).toContain("announce");
+    it(`${workflowPath}: waits for the jobs it settles, and for announce, whose notice would replace its own`, () => {
+      const { needs } = jobOf(workflowAt(WORKFLOWS, workflowPath), "finalize");
+      expect([needs].flat().toSorted()).toEqual(["announce", "comment", "review"]);
     });
 
     it.each([
